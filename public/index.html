@@ -1,3 +1,193 @@
-<!doctype html><meta charset="utf-8"><title>Ops console</title><h1>NDR Ops</h1>
-<input id="t" type="password" placeholder="ops token"><button onclick="load()">Load</button><pre id="o"></pre>
-<script>async function load(){const r=await fetch('/api/ops',{headers:{Authorization:'Bearer '+t.value}});o.textContent=JSON.stringify(await r.json(),null,2)}</script>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dellivery · NDR Rescue Ops</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="login-screen" class="login-screen">
+    <form id="login-form" class="login-card" autocomplete="off">
+      <div class="login-mark">D</div>
+      <h1>Dellivery NDR Rescue</h1>
+      <p class="muted">Operations console for failed-delivery recovery. Sign in with the operations token.</p>
+      <label for="token-input">Operations token</label>
+      <input id="token-input" type="password" placeholder="Enter OPS_TOKEN" autocomplete="current-password" required>
+      <button type="submit" class="btn primary wide">Sign in</button>
+      <p id="login-error" class="form-error" role="alert"></p>
+    </form>
+  </div>
+
+  <div id="app" class="app hidden">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">D</span>
+        <div>
+          <strong>Dellivery</strong>
+          <span class="brand-sub">NDR Rescue Ops</span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="last-refresh" class="muted small"></span>
+        <button id="refresh-btn" class="btn" type="button">Refresh</button>
+        <button id="logout-btn" class="btn ghost" type="button">Lock</button>
+      </div>
+    </header>
+
+    <main class="main">
+      <section aria-label="Summary metrics">
+        <div id="summary-cards" class="cards"></div>
+        <div class="estimate-row">
+          <div class="card estimate-card">
+            <div>
+              <p class="card-label">Estimated RTO cost avoided</p>
+              <p id="estimate-value" class="estimate-value">—</p>
+              <p id="estimate-note" class="muted small">Estimate only. Assumes a return-to-origin cost range; not confirmed savings.</p>
+            </div>
+            <span class="estimate-tag">Estimate</span>
+          </div>
+          <div class="card note-card">
+            <p class="card-label">Contact SLA (30 minutes)</p>
+            <p id="sla-value" class="estimate-value">—</p>
+            <p id="sla-note" class="muted small">First customer message saved within 30 minutes of the failed attempt.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="breakdowns" aria-label="Breakdowns">
+        <div class="card">
+          <div class="card-head">
+            <h2>Breakdown by language</h2>
+          </div>
+          <div id="language-breakdown" class="breakdown-body"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>Breakdown by failure reason</h2>
+          </div>
+          <div id="reason-breakdown" class="breakdown-body"></div>
+        </div>
+      </section>
+
+      <section class="card filters-card" aria-label="Search and filters">
+        <div class="filter-grid">
+          <div class="field grow">
+            <label for="search-input">Search AWB</label>
+            <input id="search-input" type="search" placeholder="Enter AWB number" maxlength="80">
+          </div>
+          <div class="field">
+            <label for="status-filter">Status</label>
+            <select id="status-filter">
+              <option value="all">All statuses</option>
+              <option value="pending">Pending</option>
+              <option value="contacting">Contacting</option>
+              <option value="rescued">Rescued</option>
+              <option value="failed">Failed / RTO</option>
+              <option value="opted_out">Opted out</option>
+              <option value="escalated">Escalated</option>
+              <option value="human_takeover">Human takeover</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="language-filter">Language</label>
+            <select id="language-filter">
+              <option value="all">All languages</option>
+              <option value="en">English</option>
+              <option value="hi">Hindi</option>
+              <option value="hinglish">Hinglish</option>
+              <option value="ta">Tamil</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="reason-filter">Failure reason</label>
+            <select id="reason-filter">
+              <option value="all">All reasons</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="payment-filter">Payment</label>
+            <select id="payment-filter">
+              <option value="all">COD and prepaid</option>
+              <option value="COD">COD</option>
+              <option value="PREPAID">Prepaid</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="sort-filter">Sort</label>
+            <select id="sort-filter">
+              <option value="latest">Latest activity</option>
+              <option value="oldest">Oldest activity</option>
+            </select>
+          </div>
+          <div class="field align-end">
+            <button id="clear-filters" class="btn" type="button">Clear filters</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card list-card" aria-label="NDR shipments">
+        <div class="card-head list-head">
+          <div>
+            <h2>NDR shipments</h2>
+            <p id="list-count" class="muted small"></p>
+          </div>
+          <span class="auto-pill" title="The list refreshes automatically">Auto refresh</span>
+        </div>
+        <div id="list-state" class="state-box"></div>
+        <div id="table-wrap" class="table-wrap hidden">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>AWB</th>
+                <th>Customer</th>
+                <th>Order</th>
+                <th>Payment</th>
+                <th>Language</th>
+                <th>Failure reason</th>
+                <th>Rescue status</th>
+                <th>Last updated</th>
+              </tr>
+            </thead>
+            <tbody id="shipment-rows"></tbody>
+          </table>
+        </div>
+        <div id="pagination" class="pagination hidden">
+          <button id="prev-page" class="btn" type="button">Previous</button>
+          <span id="page-info" class="muted small"></span>
+          <button id="next-page" class="btn" type="button">Next</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="conversation-drawer" class="drawer hidden" aria-label="Conversation viewer" aria-hidden="true">
+    <div class="drawer-head">
+      <div>
+        <p class="muted small">Conversation</p>
+        <h2 id="conv-awb">—</h2>
+      </div>
+      <button id="drawer-close" class="btn ghost" type="button" aria-label="Close conversation">Close</button>
+    </div>
+    <div id="conv-meta" class="conv-meta"></div>
+    <div id="conv-actions" class="conv-actions"></div>
+    <div id="conv-reply" class="conv-reply hidden">
+      <label for="reply-input">Manual reply as operations</label>
+      <textarea id="reply-input" rows="3" maxlength="4000" placeholder="Type a reply to the customer"></textarea>
+      <div class="reply-row">
+        <button id="send-reply" class="btn primary" type="button">Send reply</button>
+        <span id="reply-hint" class="muted small"></span>
+      </div>
+    </div>
+    <div class="timeline-head">
+      <h3>Shipment timeline and actions</h3>
+      <span id="conv-refresh-note" class="muted small">Updates every 5s</span>
+    </div>
+    <div id="conv-timeline" class="timeline"></div>
+  </aside>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

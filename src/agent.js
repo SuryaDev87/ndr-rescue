@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { tms, idemKey } from './tms.js';
 import { store, phoneKey } from './store.js';
-import { maskWith, isStop, isAbuse, asksForPromise, isSafeLLMDraft } from './safety.js';
+import { maskWith, maskPhone, isStop, isAbuse, asksForPromise, isSafeLLMDraft } from './safety.js';
 import {
   detectLanguage, isConfirm, isPureNo, parseSlot, parseDatePhrase, validateDate,
   istDateString, addDays, allowedDates, parseAddress, looksLikeAddress,
@@ -115,6 +115,83 @@ export function stopReminderSweeper() {
   if (sweepTimer) { clearInterval(sweepTimer); sweepTimer = null; }
 }
 
+// Timeline event with a type, used for console actions. PII is masked before saving.
+function pushEvent(c, from, text, type) {
+  const b = c.pending?.body || c.draft?.body;
+  const address = b && typeof b === 'object' && (b.line1 || b.landmark || b.pincode) ? b : undefined;
+  c.timeline.push({
+    at: new Date().toISOString(),
+    from,
+    text: maskWith(text, { name: c.customerName, address }),
+    ...(type ? { type } : {}),
+  });
+}
+
+// Human takeover pauses automated replies until control is returned to the AI agent.
+export async function takeOverConversation(id, by = 'ops') {
+  return withLock(id, async () => {
+    const c = await store.getConversation(id);
+    if (!c) return null;
+    if (c.status === 'closed') {
+      const err = new Error('conversation is closed');
+      err.status = 409;
+      throw err;
+    }
+    clearTimer(c.id);
+    c.status = 'human';
+    c.takeoverActive = true;
+    c.takeoverBy = String(by || 'ops').trim().slice(0, 60) || 'ops';
+    c.takenOverAt = Date.now();
+    c.reminderDueAt = null;
+    c.reminderClaimed = false;
+    pushEvent(c, 'system', `Human takeover by ${c.takeoverBy}`, 'human_takeover');
+    await store.saveConversation(c);
+    return c;
+  });
+}
+
+export async function sendOpsMessage(id, text) {
+  return withLock(id, async () => {
+    const c = await store.getConversation(id);
+    if (!c) return null;
+    if (!c.takeoverActive || c.status !== 'human') {
+      const err = new Error('takeover is required before sending a manual reply');
+      err.status = 409;
+      throw err;
+    }
+    pushEvent(c, 'ops', String(text), 'ops_message');
+    await store.saveConversation(c);
+    return c;
+  });
+}
+
+export async function releaseConversation(id) {
+  return withLock(id, async () => {
+    const c = await store.getConversation(id);
+    if (!c) return null;
+    if (!(c.status === 'human' && c.takeoverActive)) {
+      const err = new Error('conversation is not in human takeover');
+      err.status = 409;
+      throw err;
+    }
+    c.takeoverActive = false;
+    c.takeoverBy = null;
+    c.releasedAt = Date.now();
+    pushEvent(c, 'system', 'Control returned to the AI agent', 'takeover_released');
+    if (c.outcome) {
+      c.status = 'closed';
+      if (!c.endedAt) c.endedAt = Date.now();
+      c.reminderDueAt = null;
+    } else {
+      c.status = 'open';
+      c.endedAt = null;
+      if (!c.reminderSent && !c.reminderDueAt) scheduleReminder(c);
+    }
+    await store.saveConversation(c);
+    return c;
+  });
+}
+
 export async function start(awb, key, opts = {}) {
   let ndr = opts.ndr || null;
   if (!ndr) {
@@ -136,6 +213,11 @@ export async function start(awb, key, opts = {}) {
     city: ndr?.address?.city || '',
     customerName: ndr?.customer?.name || '',
     phoneHash: ndr?.customer?.phone ? phoneKey(ndr.customer.phone) : null,
+    phoneMasked: ndr?.customer?.phone ? maskPhone(ndr.customer.phone) : '',
+    paymentMode: String(ndr?.payment_mode || 'COD').toUpperCase(),
+    orderValue: Number.isFinite(Number(ndr?.order_value ?? ndr?.cod_amount ?? ndr?.collectable_amount))
+      ? Number(ndr?.order_value ?? ndr?.cod_amount ?? ndr?.collectable_amount) : null,
+    brand: ndr?.brand || null,
     lang: ndrLang(ndr?.customer?.preferred_language),
     timeline: [],
     startedAt: now,
@@ -350,6 +432,9 @@ async function doOptOut(cur) {
   cur.draft = null;
   delete cur.queue;
   cur.failedTries = 0;
+  cur.takeoverActive = false;
+  cur.takeoverBy = null;
+  clearTimer(cur.id);
   try {
     await writeTms(cur, 'opt-out', {});
   } catch (e) {

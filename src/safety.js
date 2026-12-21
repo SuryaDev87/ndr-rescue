@@ -24,6 +24,20 @@ export function maskWith(s, { name, address } = {}) {
   return out;
 }
 
+// Display masks: keep the name shape and phone last 4 digits, never the full values.
+export function maskName(name) {
+  const s = String(name ?? '').trim();
+  if (!s) return '';
+  return s.split(/\s+/).map(w => (w.length <= 1 ? w + '*' : w[0] + '*'.repeat(Math.max(1, w.length - 1)))).join(' ');
+}
+
+export function maskPhone(phone) {
+  const d = String(phone ?? '').replace(/\D/g, '');
+  if (!d) return '';
+  const last = d.slice(-4);
+  return '•'.repeat(Math.max(0, d.length - 4)) + last;
+}
+
 const ABUSE_RE = new RegExp(
   [
     '\\b(idiot|idiots|stupid|useless|moron|dumb|fool|fools|fuck\\w*|shit|bastard|hell|go to hell|worst company|shut up|wtf)\\b',

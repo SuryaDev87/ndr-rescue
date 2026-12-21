@@ -3,7 +3,7 @@ import http from 'node:http';
 let globalSeq = 0;
 
 // Small fake TMS. It mirrors the sandbox response fields used by the agent.
-export async function startFakeTms({ pincodes = {} } = {}) {
+export async function startFakeTms({ pincodes = {}, port = 0 } = {}) {
   const shipments = new Map();
   const ndrs = new Map();
   const idem = new Map();
@@ -88,23 +88,28 @@ export async function startFakeTms({ pincodes = {} } = {}) {
     send(res, 404, { error: { code: 'NOT_FOUND', message: 'No such route' } });
   });
 
-  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  // Default port 0 keeps tests on an ephemeral port; a fixed port helps local manual runs.
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', resolve);
+  });
   const url = `http://127.0.0.1:${server.address().port}`;
 
-  function addNdr({ awb, reason_code = 'CUSTOMER_NOT_REACHABLE', preferred_language = null, city = 'Mumbai', phone, name = 'Test User', attempted_at }) {
+  function addNdr({ awb, reason_code = 'CUSTOMER_NOT_REACHABLE', preferred_language = null, city = 'Mumbai', phone, name = 'Test User', attempted_at, payment_mode = 'COD', cod_amount = 499, order_value, brand = 'TestBrand' }) {
     const seq = ++globalSeq;
     const myAwb = awb || `DLVTEST${String(seq).padStart(4, '0')}`;
     const myPhone = phone || `90000${String(seq).padStart(5, '0')}`;
     const ndr = {
       ndr_id: `NDRTEST${seq}`,
       awb: myAwb,
-      brand: 'TestBrand',
+      brand,
       reason_code,
       courier_remark: 'test',
       attempt_no: 1,
       attempted_at: attempted_at || new Date().toISOString(),
-      payment_mode: 'COD',
-      cod_amount: 499,
+      payment_mode,
+      cod_amount,
+      ...(order_value !== undefined ? { order_value } : {}),
       customer: { name, phone: myPhone, preferred_language },
       address: { line1: '1 Test Road', city, pincode: '400013' },
       items: [{ sku: 'SKU1', name: 'Kurta', qty: 1 }],
@@ -113,10 +118,10 @@ export async function startFakeTms({ pincodes = {} } = {}) {
     ndrs.set(myAwb, ndr);
     shipments.set(myAwb, {
       awb: myAwb,
-      brand: 'TestBrand',
+      brand,
       status: 'NDR',
-      payment_mode: 'COD',
-      cod_amount: 499,
+      payment_mode,
+      cod_amount,
       address: { line1: '1 Test Road', city, pincode: '400013' },
       next_attempt: null,
       opted_out: false,

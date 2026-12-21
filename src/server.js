@@ -1,15 +1,33 @@
 import './env.js';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { start, reply, log, startReminderSweeper } from './agent.js';
+import {
+  start, reply, startReminderSweeper,
+  takeOverConversation, sendOpsMessage, releaseConversation,
+} from './agent.js';
 import { store, setStore } from './store.js';
 import { createMongoStore } from './mongo-store.js';
 import { intakeNdr } from './intake.js';
 import { startPoller } from './poller.js';
+import {
+  aggregate, parseOpsQuery, queryOps, serializeSummary, buildTimeline, badRequest,
+} from './ops.js';
 
-const { PORT = 3000, ENABLE_EVAL, OPS_TOKEN, WEBHOOK_SECRET, MONGODB_URI, MONGO_PREFIX } = process.env;
-const view = ({ key, phoneHash, reminder, customerName, _id, ...c }) => c;
-const RESCUED = new Set(['reattempt', 'address_update', 'prepaid']);
+const { PORT = 3000, HOST, ENABLE_EVAL, OPS_TOKEN, WEBHOOK_SECRET, MONGODB_URI, MONGO_PREFIX } = process.env;
+
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'X-Frame-Options': 'DENY',
+  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+};
+
+const PUBLIC_FILES = new Map([
+  ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/index.html', ['index.html', 'text/html; charset=utf-8']],
+  ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
+]);
 
 if (MONGODB_URI) {
   try {
@@ -30,26 +48,65 @@ function webhookAuthorized(req, url) {
   return h === WEBHOOK_SECRET || url.searchParams.get('secret') === WEBHOOK_SECRET;
 }
 
+async function conversationDetail(c) {
+  const [events, convs] = await Promise.all([
+    store.getShipmentEvents(c.awb),
+    store.listConversationsByAwb(c.awb),
+  ]);
+  const timeline = buildTimeline(events, convs);
+  return {
+    ...serializeSummary(c),
+    pendingKind: c.pending?.kind || c.draft?.kind || null,
+    takenOverAt: c.takenOverAt ? new Date(c.takenOverAt).toISOString() : null,
+    releasedAt: c.releasedAt ? new Date(c.releasedAt).toISOString() : null,
+    endedAt: c.endedAt ? new Date(c.endedAt).toISOString() : null,
+    contactedAt: c.contactedAt ? new Date(c.contactedAt).toISOString() : null,
+    llmCalls: c.llmCalls || 0,
+    tokens: c.tokens || { input: 0, output: 0 },
+    costInr: c.costInr || 0,
+    timeline,
+  };
+}
+
 const server = http.createServer(async (req, res) => {
-  const send = (code, data) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)); };
+  const send = (code, data) => {
+    res.writeHead(code, {
+      ...SECURITY_HEADERS,
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    res.end(JSON.stringify(data));
+  };
   try {
     let raw = '';
-    for await (const x of req) { raw += x; if (raw.length > 1e5) return send(413, {}); }
-    const body = raw ? JSON.parse(raw) : {};
+    for await (const x of req) { raw += x; if (raw.length > 1e5) return send(413, { error: 'payload too large' }); }
+    let body = {};
+    if (raw) {
+      try { body = JSON.parse(raw); } catch { return send(400, { error: 'invalid JSON body' }); }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return send(400, { error: 'JSON body must be an object' });
+    }
     const url = new URL(req.url, 'http://x');
     const path = url.pathname;
 
-    if (path === '/') {
-      res.writeHead(200, { 'Content-Type': 'text/html' });
-      return res.end(await readFile(new URL('../public/index.html', import.meta.url)));
+    if (req.method === 'GET' && PUBLIC_FILES.has(path)) {
+      const [file, type] = PUBLIC_FILES.get(path);
+      const content = await readFile(new URL(`../public/${file}`, import.meta.url));
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': type,
+        'Cache-Control': 'no-store',
+      });
+      return res.end(content);
     }
 
     // TMS webhook (drops events sometimes; the poller covers gaps and dedupe is shared).
     if (req.method === 'POST' && path === '/api/webhooks/ndr') {
-      if (!webhookAuthorized(req, url)) return send(401, {});
+      if (!webhookAuthorized(req, url)) return send(401, { error: 'unauthorized' });
       const wrapped = body?.data?.ndr || body?.ndr || body?.data || body;
       const ndr = Array.isArray(wrapped) ? wrapped[0] : wrapped;
-      if (!ndr || !ndr.awb) return send(400, { error: 'awb is required' });
+      if (!ndr || typeof ndr !== 'object' || !ndr.awb || typeof ndr.awb !== 'string') {
+        return send(400, { error: 'awb is required' });
+      }
       try {
         const r = await intakeNdr({ ndr, source: 'webhook' });
         return send(200, { ok: true, created: r.created, conversation_id: r.conversationId });
@@ -59,7 +116,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    // Eval routes: keep paths and response shapes exactly.
+    // Eval routes: keep paths and response shapes exactly. They are gated by ENABLE_EVAL only.
     if (ENABLE_EVAL === 'true' && req.method === 'POST') {
       if (path === '/api/eval/conversations') return send(200, await start(body.awb, body.tms_api_key));
       const m = path.match(/^\/api\/eval\/conversations\/([\w-]+)\/messages$/);
@@ -69,61 +126,90 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    if (!OPS_TOKEN || req.headers.authorization !== `Bearer ${OPS_TOKEN}`) return send(401, {});
+    // Operations API and console actions need the ops token.
+    const authorized = Boolean(OPS_TOKEN) && req.headers.authorization === `Bearer ${OPS_TOKEN}`;
+    if (!authorized) return send(401, { error: 'unauthorized' });
 
-    if (path === '/api/ops') {
+    // Live dashboard list with filters, sort and pagination.
+    if (req.method === 'GET' && path === '/api/ops') {
       const all = await store.listConversations();
-      const saved = all.filter(c => RESCUED.has(c.outcome)).length;
-      const within30 = all.filter(c => c.contactedWithin30m).length;
+      const filters = parseOpsQuery(url.searchParams);
+      const { chats, pagination } = queryOps(all, filters);
       return send(200, {
-        metrics: {
-          contacted: all.length,
-          resolved: all.filter(c => c.outcome).length,
-          rescuedPct: all.length ? Math.round(saved * 100 / all.length) : 0,
-          contactedWithin30m: within30,
-          within30mPct: all.length ? Math.round(within30 * 100 / all.length) : 0,
-        },
-        chats: all.map(view),
+        metrics: aggregate(all),
+        chats: chats.map(serializeSummary),
+        pagination,
+        filters,
       });
     }
 
     // Per-shipment timeline: shipment events plus every conversation timeline entry for that AWB.
     const tl = path.match(/^\/api\/(?:ops\/)?shipments\/([^/]+)\/timeline$/);
     if (tl && req.method === 'GET') {
-      const awb = decodeURIComponent(tl[1]);
+      let awb;
+      try { awb = decodeURIComponent(tl[1]); } catch { return send(400, { error: 'invalid awb' }); }
       const [events, convs] = await Promise.all([
         store.getShipmentEvents(awb),
         store.listConversationsByAwb(awb),
       ]);
-      const timeline = [];
-      for (const e of events) timeline.push({ ...e });
-      for (const c of convs) {
-        for (const entry of c.timeline || []) {
-          const type = entry.from === 'customer' ? 'customer_message'
-            : entry.from === 'agent' ? 'agent_message'
-            : entry.from === 'tms' ? 'tms_write' : entry.from;
-          timeline.push({ at: entry.at, type, from: entry.from, text: entry.text, conversation_id: c.id });
-        }
-      }
-      timeline.sort((a, b) => String(a.at || '').localeCompare(String(b.at || '')));
-      return send(200, { awb, timeline });
+      return send(200, { awb, timeline: buildTimeline(events, convs) });
     }
 
-    const t = path.match(/^\/api\/ops\/([\w-]+)\/takeover$/);
-    if (t && req.method === 'POST') {
-      const c = await store.getConversation(t[1]);
-      if (c) {
-        c.status = 'human';
-        if (body.text) log(c, 'ops', body.text);
-        await store.saveConversation(c);
-        return send(200, view(c));
+    // Conversation viewer: safe conversation details with the merged shipment timeline.
+    const conv = path.match(/^\/api\/ops\/conversations\/([\w-]+)$/);
+    if (conv && req.method === 'GET') {
+      const c = await store.getConversation(conv[1]);
+      if (!c) return send(404, { error: 'conversation not found' });
+      return send(200, await conversationDetail(c));
+    }
+
+    // Human takeover, manual reply and release back to the AI agent.
+    const act = path.match(/^\/api\/ops\/(?:conversations\/)?([\w-]+)\/(takeover|messages|release)$/);
+    if (act && req.method === 'POST') {
+      const [, id, action] = act;
+      if (action === 'takeover') {
+        const by = body.by === undefined ? 'ops' : body.by;
+        if (typeof by !== 'string' || by.trim().length > 60) throw badRequest('by must be a short string');
+        const c = await takeOverConversation(id, by);
+        if (!c) return send(404, { error: 'conversation not found' });
+        // Backward-compatible: old takeover callers could include a first manual message.
+        if (body.text !== undefined) {
+          const text = typeof body.text === 'string' ? body.text.trim() : '';
+          if (text.length > 4000) throw badRequest('text is too long');
+          if (text) await sendOpsMessage(id, text);
+        }
+        const fresh = await store.getConversation(id);
+        return send(200, await conversationDetail(fresh));
+      }
+      if (action === 'messages') {
+        const text = typeof body.text === 'string' ? body.text.trim() : '';
+        if (!text) throw badRequest('text is required');
+        if (text.length > 4000) throw badRequest('text is too long');
+        const c = await sendOpsMessage(id, text);
+        if (!c) return send(404, { error: 'conversation not found' });
+        return send(200, await conversationDetail(c));
+      }
+      if (action === 'release') {
+        const c = await releaseConversation(id);
+        if (!c) return send(404, { error: 'conversation not found' });
+        return send(200, await conversationDetail(c));
       }
     }
-    send(404, {});
-  } catch (e) { console.error(e.message); send(500, { error: 'server error' }); }
+
+    send(404, { error: 'not found' });
+  } catch (e) {
+    if (e?.status === 400) return send(400, { error: e.message || 'invalid request' });
+    if (e?.status === 409) return send(409, { error: e.message || 'conflict' });
+    console.error(e?.message || 'server error');
+    send(500, { error: 'server error' });
+  }
 });
 
-server.listen(PORT, () => {
+const onReady = () => {
   startReminderSweeper(); // sends reminders that became due while the service was down
   startPoller();
-});
+};
+// Default (no HOST) keeps the existing all-interface bind used by Render.
+// Set HOST=127.0.0.1 for local-only runs.
+if (HOST) server.listen(PORT, HOST, onReady);
+else server.listen(PORT, onReady);
