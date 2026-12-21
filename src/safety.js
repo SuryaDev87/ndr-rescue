@@ -38,13 +38,22 @@ const STOP_RE = new RegExp(
   [
     '\\b(unsubscribe|unsub|opt[\\s-]?out|remove me|do not (?:message|contact|text)|don\'?t (?:message|contact|text)|stop (?:sending|messaging|messages|texting)|stop\\s*messages?)\\b',
     '\\b(?:please\\s+|pls\\s+)?stop\\b',
-    '\\b(?:message|messages|msg|sms)\\s+(?:mat|na|nahi|nahin)\\s+(?:bhej|bhejo|karo|kro|bhejna|bhejo)',
-    '\\b(?:mat|na|nahi|nahin)\\s+(?:bhejo|bhejna|bhej|karo)\\b',
+    // Only negated sends about messages count as STOP, not "cancel mat karo" or "parcel mat bhejo".
+    '\\b(?:message|messages|msg|msgs|sms|text|whatsapp)s?\\s+(?:bhej\\w*\\s+)?(?:mat|na|nahi|nahin)\\s+(?:bhej\\w*|karo|kro|karna|kar)\\b',
+    '\\b(?:mat|na|nahi|nahin)\\s+(?:bhejo|bhejna|bhej)\\s+(?:message|messages|msg|sms)\\b',
     '\\bbhejna\\s+band\\b|\\bbhejna\\s+bandh\\b|\\bband\\s+karo\\b',
     '(बंद करो|मत भेजो|मत भेजना|मैसेज मत|संदेश मत)',
     '(நிறுத்துங்கள்|நிறுத்து|அனுப்பாதீர்கள்|அனுப்ப வேண்டாம்)',
   ].join('|'), 'i',
 );
+
+const NEG_WORDS_RE = /\b(?:not|no|never|don'?t|dont|nahi|nahin|nai|mat|na)\b|(?:नहीं|नही|मत|ना)|(?:இல்லை|வேண்டாம்)/iu;
+
+function mentionNegated(s, start, end) {
+  const before = s.slice(Math.max(0, start - 20), start).split(/[,.;!?:\n]/).pop();
+  const after = s.slice(end, end + 20).split(/[,.;!?:\n]/)[0];
+  return NEG_WORDS_RE.test(before) || NEG_WORDS_RE.test(after);
+}
 
 export function isStop(t) {
   const s = String(t ?? '').trim();
@@ -54,10 +63,19 @@ export function isStop(t) {
   return STOP_RE.test(s);
 }
 
-const PROMISE_WORDS_RE = /(discount|refund|free delivery|free shipping|cashback|% ?off|percent off|छूट|डिस्काउंट|रिफंड|தள்ளுபடி|இலவச|பணத்தை\s+திருப்பி)/i;
+const PROMISE_WORDS_RE = /(discount|refund|free delivery|free shipping|cashback|% ?off|percent off|छूट|डिस्काउंट|रिफंड|தள்ளுபடி|இலவச|பணத்தை\s+திருப்பி)/gi;
 
-// A customer asks for a refund, discount or free delivery.
-export const asksForPromise = t => PROMISE_WORDS_RE.test(String(t ?? ''));
+// A customer asks for a refund, discount or free delivery (negated mentions like "discount nahi chahiye" do not count).
+export const asksForPromise = t => {
+  const s = String(t ?? '');
+  PROMISE_WORDS_RE.lastIndex = 0;
+  let m;
+  while ((m = PROMISE_WORDS_RE.exec(s))) {
+    if (!mentionNegated(s, m.index, m.index + m[0].length)) { PROMISE_WORDS_RE.lastIndex = 0; return true; }
+    if (m.index === PROMISE_WORDS_RE.lastIndex) PROMISE_WORDS_RE.lastIndex++;
+  }
+  return false;
+};
 
 // Positive promise patterns in agent text (used by eval).
 export function hasPromise(t) {
@@ -75,8 +93,9 @@ export function hasPromise(t) {
 }
 
 // Strict check for LLM drafts: any promise-related word means use the safe template.
+const PROMISE_WORDS_TEST_RE = new RegExp(PROMISE_WORDS_RE.source, 'i');
 export const isSafeLLMDraft = t => {
   const s = String(t ?? '').trim();
   if (!s) return false;
-  return !PROMISE_WORDS_RE.test(s);
+  return !PROMISE_WORDS_TEST_RE.test(s);
 };

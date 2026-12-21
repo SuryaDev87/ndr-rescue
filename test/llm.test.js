@@ -11,6 +11,7 @@ async function startFakeLlm() {
   const requests = [];
   let mode = 'ok';
   let replyObj = {};
+  let rateLimitedOnce = false;
   const server = http.createServer(async (req, res) => {
     let raw = '';
     for await (const x of req) raw += x;
@@ -18,6 +19,11 @@ async function startFakeLlm() {
     if (mode === 'fail') {
       res.writeHead(500, { 'Content-Type': 'application/json' });
       return res.end('{"error":"boom"}');
+    }
+    if (mode === '429' || (mode === '429-once' && !rateLimitedOnce)) {
+      if (mode === '429-once') rateLimitedOnce = true;
+      res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': mode === '429-once' ? '0' : '60' });
+      return res.end('{"error":{"code":"RESOURCE_EXHAUSTED"}}');
     }
     const text = typeof replyObj === 'string' ? replyObj : JSON.stringify(replyObj);
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -31,7 +37,7 @@ async function startFakeLlm() {
     url: `http://127.0.0.1:${server.address().port}/v1beta`,
     requests,
     setReply(v) { replyObj = v; },
-    setMode(m) { mode = m; },
+    setMode(m) { mode = m; rateLimitedOnce = false; },
     async close() { await new Promise(r => server.close(r)); },
   };
 }
@@ -140,6 +146,35 @@ test('Gemini failure falls back to rules or asks again without crashing', async 
   msgs = await reply(c, 'tomorrow evening');
   c = await store.getConversation(s.conversation_id);
   assert.equal(c.pending.kind, 'reattempt');
+  assert.equal(fakeTms.writes.length, 0);
+});
+
+test('Gemini 429: short Retry-After retries once; long Retry-After falls back safely', async t => {
+  const { fakeTms, llm } = await setup(t);
+  const awb = fakeTms.addNdr({ reason_code: 'CUSTOMER_NOT_REACHABLE', preferred_language: 'en' });
+  const s = await start(awb, 'llm-k6');
+  let c = await store.getConversation(s.conversation_id);
+  llm.setMode('429-once');
+  llm.setReply({ intent: 'redirect', reply: 'I can only help with this delivery.' });
+  await reply(c, 'kuch aur manage karo');
+  c = await store.getConversation(s.conversation_id);
+  assert.equal(llm.requests.length, 2); // first 429, then success after Retry-After 0
+  assert.equal(c.lastAction, 'redirect');
+  assert.equal(fakeTms.writes.length, 0);
+
+  llm.setMode('429');
+  const awb2 = fakeTms.addNdr({ reason_code: 'CUSTOMER_NOT_REACHABLE', preferred_language: 'en' });
+  const s2 = await start(awb2, 'llm-k7');
+  let c2 = await store.getConversation(s2.conversation_id);
+  const before = llm.requests.length;
+  const msgs = await reply(c2, 'kuch aur manage karo');
+  c2 = await store.getConversation(s2.conversation_id);
+  assert.equal(llm.requests.length - before, 1); // long Retry-After: no blocking retry
+  assert.equal(c2.status, 'open');
+  assert.equal(c2.failedTries, 1);
+  assert.match(msgs[0].text, /did not understand|samajh nahi/i);
+  assert.ok(c2.timeline.some(e => e.from === 'error' && /LLM 429/.test(e.text)));
+  assert.ok(!c2.timeline.some(e => /test-key|key=/i.test(e.text)), 'no key in logs');
   assert.equal(fakeTms.writes.length, 0);
 });
 

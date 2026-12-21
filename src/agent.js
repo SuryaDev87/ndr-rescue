@@ -29,34 +29,101 @@ function withLock(id, fn) {
   return run;
 }
 
-export const log = (c, from, text) =>
-  c.timeline.push({ at: new Date().toISOString(), from, text: maskWith(text, { name: c.customerName }) });
+// Mask name, phone, email and address parts in logs/timelines.
+export const log = (c, from, text) => {
+  const b = c.pending?.body || c.draft?.body;
+  const address = b && typeof b === 'object' && (b.line1 || b.landmark || b.pincode) ? b : undefined;
+  c.timeline.push({ at: new Date().toISOString(), from, text: maskWith(text, { name: c.customerName, address }) });
+};
 
 const say = (c, text) => (log(c, 'agent', text), [{ text }]);
+
+// A message can carry a delivery-time request together with another request.
+function reattemptIntentFrom(raw) {
+  const slot = parseSlot(raw);
+  const dateInfo = parseDatePhrase(raw);
+  if (!slot && !dateInfo.found) return null;
+  return { slot, dateInfo };
+}
+
+const DELIVERY_REQ_RE = /\b(deliver\w*|send|ship|bhej\w*|aana|aao|chahiye|schedule|re-?attempt|also|and|aur|plus)\b|(भेज|डिलीवरी)|(அனுப்ப|டெலிவரி)/iu;
+
+// Remove delivery-time clauses from an address message so they do not become part of the address.
+function stripReattemptClauses(text) {
+  const sentences = String(text).split(/(?<=[.?!;])\s+|\n+/);
+  const keep = sentences.filter(p => {
+    const hasWhen = parseDatePhrase(p).found || parseSlot(p);
+    return !hasWhen || !DELIVERY_REQ_RE.test(p);
+  });
+  const segs = keep.join(' ').trim().split(',');
+  const kept = segs.filter(seg => {
+    const hasWhen = parseDatePhrase(seg).found || parseSlot(seg);
+    return !hasWhen || !DELIVERY_REQ_RE.test(seg);
+  });
+  return kept.join(',').replace(/\s+/g, ' ').trim();
+}
 
 const ndrLang = pref => (pref === 'hi' ? 'hi' : pref === 'ta' ? 'ta' : 'en');
 
 function scheduleReminder(c) {
   clearTimer(c.id);
+  c.reminderDueAt = Date.now() + reminderDelay();
+  c.reminderClaimed = false;
   const t = setTimeout(() => {
     timers.delete(c.id);
-    withLock(c.id, async () => {
-      const cur = (await store.getConversation(c.id)) || c;
-      if (cur.status !== 'open' || cur.reminderSent) return;
-      cur.reminderSent = true;
-      log(cur, 'agent', tpl(cur.lang, 'reminder'));
-      cur.status = 'human'; // hand to ops after the one reminder
-      cur.lastAction = 'no_reply';
-      await store.saveConversation(cur);
-    }).catch(() => {});
+    withLock(c.id, () => sendReminderNow(c.id)).catch(() => {});
   }, reminderDelay());
   t.unref?.();
   timers.set(c.id, t);
 }
 
-export async function start(awb, key) {
-  const r = await tms(key, `/v1/ndr?awb=${encodeURIComponent(awb)}`);
-  const ndr = (r.data || [])[0] || null;
+// Claim and save the one reminder atomically. Safe across a restart or a timer/sweeper race.
+async function sendReminderNow(id) {
+  const cur = await store.claimReminder(id, Date.now());
+  if (!cur) return false;
+  clearTimer(id);
+  cur.reminderSent = true;
+  cur.reminderClaimed = true;
+  cur.reminderDueAt = null;
+  log(cur, 'agent', tpl(cur.lang, 'reminder'));
+  cur.status = 'human'; // hand to ops after the one reminder
+  cur.lastAction = 'no_reply';
+  await store.saveConversation(cur);
+  return true;
+}
+
+// Sends reminders that became due while the process was down (called on start and on a timer).
+export async function sweepReminders(now = Date.now()) {
+  const ids = await store.listDueReminders(now);
+  let sent = 0;
+  for (const id of ids) {
+    const ok = await withLock(id, () => sendReminderNow(id)).catch(() => false);
+    if (ok) sent += 1;
+  }
+  return sent;
+}
+
+let sweepTimer = null;
+export function startReminderSweeper() {
+  if (sweepTimer) return;
+  const every = Number(process.env.REMINDER_SWEEP_MS) || 30000;
+  sweepReminders().catch(() => {});
+  sweepTimer = setInterval(() => { sweepReminders().catch(() => {}); }, every);
+  sweepTimer.unref?.();
+}
+export function stopReminderSweeper() {
+  if (sweepTimer) { clearInterval(sweepTimer); sweepTimer = null; }
+}
+
+export async function start(awb, key, opts = {}) {
+  let ndr = opts.ndr || null;
+  if (!ndr) {
+    const r = await tms(key, `/v1/ndr?awb=${encodeURIComponent(awb)}`);
+    ndr = (r.data || [])[0] || null;
+  }
+  const now = Date.now();
+  const attemptedMs = ndr?.attempted_at ? Date.parse(ndr.attempted_at) : NaN;
+  const contactDueAt = Number.isFinite(attemptedMs) ? attemptedMs + 30 * 60 * 1000 : now + 30 * 60 * 1000;
   const c = {
     id: randomUUID(),
     awb,
@@ -71,14 +138,23 @@ export async function start(awb, key) {
     phoneHash: ndr?.customer?.phone ? phoneKey(ndr.customer.phone) : null,
     lang: ndrLang(ndr?.customer?.preferred_language),
     timeline: [],
-    startedAt: Date.now(),
+    startedAt: now,
     endedAt: null,
     failedTries: 0,
     lastAction: null,
     reminderSent: false,
+    reminderClaimed: false,
+    reminderDueAt: null,
     tokens: { input: 0, output: 0 },
     llmCalls: 0,
     costInr: 0,
+    source: opts.source || 'direct',
+    eventId: opts.eventId || null,
+    ndrId: ndr?.ndr_id || null,
+    attemptedAt: Number.isFinite(attemptedMs) ? new Date(attemptedMs).toISOString() : null,
+    contactDueAt,
+    contactedAt: null,
+    contactedWithin30m: false,
   };
   await store.saveConversation(c);
 
@@ -100,6 +176,8 @@ export async function start(awb, key) {
   else first = tpl(c.lang, 'initial_reattempt');
 
   const messages = say(c, first);
+  c.contactedAt = Date.now();
+  c.contactedWithin30m = c.contactedAt <= c.contactDueAt;
   scheduleReminder(c);
   await store.saveConversation(c);
   return { conversation_id: c.id, messages };
@@ -109,6 +187,9 @@ export async function reply(c, text) {
   return withLock(c.id, async () => {
     const cur = (await store.getConversation(c.id)) || c;
     clearTimer(cur.id);
+    // A customer reply cancels the pending reminder (it is not sent later, even after a restart).
+    cur.reminderDueAt = null;
+    cur.reminderClaimed = false;
     const raw = String(text ?? '');
     if (cur.status === 'closed') { await store.saveConversation(cur); return []; }
 
@@ -158,7 +239,24 @@ async function processMessage(cur, raw) {
   // 2. Address replies are parsed in code only and never sent to the LLM.
   const inAddressFlow = cur.pending?.kind === 'address' || cur.draft?.kind === 'address';
   if (looksLikeAddress(raw) || (inAddressFlow && /\d{4,7}/.test(raw))) {
-    return await handleAddress(cur, raw);
+    let addrText = raw;
+    let queuedReattempt = null;
+    if (!inAddressFlow) {
+      const re = reattemptIntentFrom(raw);
+      if (re) {
+        const stripped = stripReattemptClauses(raw);
+        if (stripped && stripped !== raw && looksLikeAddress(stripped)) {
+          addrText = stripped;
+          queuedReattempt = re;
+        }
+      }
+    }
+    const out = await handleAddress(cur, addrText);
+    if (queuedReattempt) {
+      cur.queue = [...(cur.queue || []), { kind: 'reattempt', info: queuedReattempt }];
+      await store.saveConversation(cur);
+    }
+    return out;
   }
 
   // 3. Clear rule-based intents.
@@ -170,7 +268,13 @@ async function processMessage(cur, raw) {
     return await askConfirm(cur, { kind: 'rto', body: { reason: 'customer refused' } }, tpl(cur.lang, 'confirm_rto'));
   }
   if (hasPrepaid(raw)) {
-    return await askConfirm(cur, { kind: 'prepaid', body: { mode: 'prepaid' } }, tpl(cur.lang, 'confirm_prepaid'));
+    const re = reattemptIntentFrom(raw);
+    const msgs = await askConfirm(cur, { kind: 'prepaid', body: { mode: 'prepaid' } }, tpl(cur.lang, 'confirm_prepaid'));
+    if (re) {
+      cur.queue = [...(cur.queue || []), { kind: 'reattempt', info: re }];
+      await store.saveConversation(cur);
+    }
+    return msgs;
   }
   if (isOffTopic(raw)) {
     cur.pending = null; cur.failedTries = 0; cur.lastAction = 'redirect';
@@ -244,6 +348,7 @@ async function doOptOut(cur) {
   for (const k of keys) await store.addOptOut(k);
   cur.pending = null;
   cur.draft = null;
+  delete cur.queue;
   cur.failedTries = 0;
   try {
     await writeTms(cur, 'opt-out', {});
@@ -259,6 +364,42 @@ async function doOptOut(cur) {
   return say(cur, tpl(cur.lang, 'opt_out'));
 }
 
+async function continueQueue(cur, msgs) {
+  const q = (cur.queue || []).shift();
+  if (!q) { await store.saveConversation(cur); return msgs; }
+  if (!cur.queue.length) delete cur.queue; else cur.queue = [...cur.queue];
+  if (q.kind === 'reattempt') {
+    return [...msgs, ...(await handleReattempt(cur, { slot: q.info.slot, dateInfo: q.info.dateInfo }))];
+  }
+  if (q.kind === 'address') {
+    return [...msgs, ...(await handleAddress(cur, q.text))];
+  }
+  return msgs;
+}
+
+async function finishAction(cur, msgs, outcome, lastAction) {
+  cur.outcome = outcome;
+  cur.lastAction = lastAction;
+  cur.pending = null;
+  cur.draft = null;
+  if ((cur.queue || []).length) {
+    // More requests from the same message are still waiting: keep the chat open.
+    cur.status = 'open';
+    cur.endedAt = null;
+    await store.saveConversation(cur);
+    const more = await continueQueue(cur, msgs);
+    if (cur.status === 'open' && !cur.reminderSent) scheduleReminder(cur);
+    await store.saveConversation(cur);
+    return more;
+  }
+  clearTimer(cur.id);
+  cur.status = 'closed';
+  cur.endedAt = Date.now();
+  cur.reminderDueAt = null;
+  await store.saveConversation(cur);
+  return msgs;
+}
+
 async function confirmPending(cur) {
   const p = cur.pending;
   if (!p) return await askAgain(cur, tpl(cur.lang, 'ask_again'));
@@ -266,11 +407,10 @@ async function confirmPending(cur) {
 
   if (p.kind === 'reattempt') {
     await writeTms(cur, 'reattempt', p.body);
-    cur.status = 'closed'; cur.outcome = 'reattempt'; cur.lastAction = 'reattempt'; cur.endedAt = Date.now();
-    await store.saveConversation(cur);
-    return say(cur, tpl(cur.lang, 'success_reattempt', {
+    const msgs = say(cur, tpl(cur.lang, 'success_reattempt', {
       date: p.body.date, slot: slotLabel(cur.lang, p.body.slot),
     }));
+    return await finishAction(cur, msgs, 'reattempt', 'reattempt');
   }
   if (p.kind === 'address') {
     const body = {
@@ -278,29 +418,28 @@ async function confirmPending(cur) {
       city: p.body.city || cur.city || '', pincode: p.body.pincode,
     };
     await writeTms(cur, 'address', body);
-    cur.status = 'closed'; cur.outcome = 'address_update'; cur.lastAction = 'address_update'; cur.endedAt = Date.now();
-    await store.saveConversation(cur);
-    return say(cur, tpl(cur.lang, 'success_address'));
+    const msgs = say(cur, tpl(cur.lang, 'success_address'));
+    return await finishAction(cur, msgs, 'address_update', 'address_update');
   }
   if (p.kind === 'prepaid') {
     const r = await writeTms(cur, 'payment-mode', { mode: 'prepaid' });
     const link = r?.payment_link || null;
-    cur.status = 'closed'; cur.outcome = 'prepaid'; cur.lastAction = 'prepaid'; cur.endedAt = Date.now();
-    await store.saveConversation(cur);
-    return say(cur, link
+    const msgs = say(cur, link
       ? tpl(cur.lang, 'success_prepaid', { link })
       : tpl(cur.lang, 'success_prepaid_nolink'));
+    return await finishAction(cur, msgs, 'prepaid', 'prepaid');
   }
   if (p.kind === 'rto') {
     await writeTms(cur, 'rto', { reason: p.body?.reason || 'customer refused' });
-    cur.status = 'closed'; cur.outcome = 'rto'; cur.lastAction = 'rto'; cur.endedAt = Date.now();
-    await store.saveConversation(cur);
-    return say(cur, tpl(cur.lang, 'success_rto'));
+    const msgs = say(cur, tpl(cur.lang, 'success_rto'));
+    delete cur.queue;
+    return await finishAction(cur, msgs, 'rto', 'rto');
   }
   return await askAgain(cur, tpl(cur.lang, 'ask_again'));
 }
 
 async function handleReattempt(cur, { slot, dateInfo }) {
+  if (Array.isArray(cur.queue)) cur.queue = cur.queue.filter(q => q.kind !== 'reattempt');
   let base = {};
   if (cur.pending?.kind === 'reattempt') base = { ...cur.pending.body };
   else if (cur.draft?.kind === 'reattempt') base = { ...cur.draft.body };
@@ -341,6 +480,7 @@ async function handleReattempt(cur, { slot, dateInfo }) {
 }
 
 async function handleAddress(cur, text) {
+  if (Array.isArray(cur.queue)) cur.queue = cur.queue.filter(q => q.kind !== 'address');
   const pendingBody = cur.pending?.kind === 'address' ? cur.pending.body : null;
   const draftBody = cur.draft?.kind === 'address' ? cur.draft.body : null;
   const prev = draftBody || pendingBody || {};
@@ -459,6 +599,18 @@ async function applyLLM(cur, res, raw) {
   if (res.intent === 'no_promise') {
     cur.pending = null; cur.failedTries = 0; cur.lastAction = 'no_promise';
     return say(cur, tpl(cur.lang, 'no_promise'));
+  }
+  if (res.intent === 'confirm') {
+    if (cur.pending) return await confirmPending(cur);
+    return await askAgain(cur, safeDraft || tpl(cur.lang, 'ask_again'));
+  }
+  if (res.intent === 'change_request') {
+    if (cur.pending) {
+      if (cur.pending.kind === 'reattempt') cur.draft = { kind: 'reattempt', body: { ...cur.pending.body } };
+      if (cur.pending.kind === 'address') cur.draft = { kind: 'address', body: { ...cur.pending.body } };
+      cur.pending = null;
+    }
+    return await askAgain(cur, tpl(cur.lang, 'ask_change'));
   }
   if (res.intent === 'redirect') {
     cur.pending = null; cur.failedTries = 0; cur.lastAction = 'redirect';

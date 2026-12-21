@@ -91,7 +91,7 @@ export async function startFakeTms({ pincodes = {} } = {}) {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${server.address().port}`;
 
-  function addNdr({ awb, reason_code = 'CUSTOMER_NOT_REACHABLE', preferred_language = null, city = 'Mumbai', phone, name = 'Test User' }) {
+  function addNdr({ awb, reason_code = 'CUSTOMER_NOT_REACHABLE', preferred_language = null, city = 'Mumbai', phone, name = 'Test User', attempted_at }) {
     const seq = ++globalSeq;
     const myAwb = awb || `DLVTEST${String(seq).padStart(4, '0')}`;
     const myPhone = phone || `90000${String(seq).padStart(5, '0')}`;
@@ -102,7 +102,7 @@ export async function startFakeTms({ pincodes = {} } = {}) {
       reason_code,
       courier_remark: 'test',
       attempt_no: 1,
-      attempted_at: new Date().toISOString(),
+      attempted_at: attempted_at || new Date().toISOString(),
       payment_mode: 'COD',
       cod_amount: 499,
       customer: { name, phone: myPhone, preferred_language },

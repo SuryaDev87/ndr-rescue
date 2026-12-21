@@ -10,8 +10,21 @@ export const normalizeText = s => String(s ?? '')
 
 const has = (s, re) => re.test(s);
 
+// Collapse repeated Latin letters (parsso -> parso, yesss -> yes, okkk -> ok).
+export const collapseRepeats = s => String(s ?? '').replace(/([a-z])\1+/gi, '$1');
+
+// Negation markers near a word, bounded to the same clause (comma/sentence stop).
+const NEG_BEFORE_RE = /\b(?:not|no|never|don'?t|dont|isn'?t|won'?t|nahi|nahin|nai|mat|na)\b|instead\s+of|rather\s+than|(?:नहीं|नही|मत|ना)|(?:இல்லை|வேண்டாம்)/iu;
+const NEG_AFTER_RE = /\b(?:not|no|never|dont|nahi|nahin|nai|mat|na)\b|ki\s+jagah|ke\s+bajaye|instead\s+of|rather\s+than|(?:नहीं|नही|मत|ना)|(?:இல்லை|வேண்டாம்)/iu;
+
+export function isNegated(s, start, end) {
+  const before = s.slice(Math.max(0, start - 20), start).split(/[,.;!?:\n]/).pop();
+  const after = s.slice(end, end + 24).split(/[,.;!?:\n]/)[0];
+  return NEG_BEFORE_RE.test(before) || NEG_AFTER_RE.test(after);
+}
+
 // ---------- language ----------
-const HINGLISH_WORDS = /\b(haan|han|haa|nahi|nahin|nai|chahiye|chaiye|parso|parson|kal|kall|aaj|subah|subha|subeh|shaam|sham|shyaam|dopahar|dopehar|dopher|karo|kro|kardo|bhejo|bhej|bhejna|hai|hain|tha|thi|hoon|hu|ghar|wapas|paas|band|mat|kyun|kyu|kya|sahi|theek|thik|bhaiya|bhai|galat|baad|din|mein|mujhe|mera|meri|aap|tum|abhi|phir|toh|accha|achha|batao|bata|kaun|jeeta|jita|ek|karna|karta|karti|kijiye|dijiye|bilkul|ji)\b/i;
+const HINGLISH_WORDS = /\b(haan|han|haa|nahi|nahin|nai|chahiye|chaiye|parso|parson|kal|kall|aaj|subah|subha|subeh|shaam|sham|shyaam|dopahar|dopehar|dopher|karo|kro|kardo|bhejo|bhej|bhejna|hai|hain|tha|thi|hoon|hu|ghar|wapas|paas|band|mat|kyun|kyu|kya|sahi|theek|thik|bhaiya|bhai|galat|baad|din|mein|mujhe|mera|meri|aap|tum|abhi|phir|toh|accha|achha|batao|bata|kaun|jeeta|jita|ek|karna|karta|karti|kijiye|dijiye|bilkul|ji|karna|kro|namba|tarikh|tarekh|tareekh|jagah|bajaye|bas|yaar)\b/i;
 
 export function detectLanguage(text) {
   const s = String(text ?? '');
@@ -28,7 +41,8 @@ export function detectLanguage(text) {
 const AFFIRM = new Set([
   'yes', 'yeah', 'yep', 'yup', 'ya', 'ok', 'okay', 'k', 'sure', 'correct', 'right',
   'exactly', 'absolutely', 'definitely', 'confirm', 'confirmed', 'proceed', 'done',
-  'haan', 'han', 'ha', 'haa', 'haanji', 'sahi', 'theek', 'thik', 'accha', 'achha',
+  'fine', 'good', 'perfect', 'great', 'cool', 'alright', 'works', 'go', 'ahead',
+  'haan', 'han', 'ha', 'haa', 'haanji', 'sahi', 'theek', 'thek', 'thik', 'accha', 'achha',
   'badhiya', 'chalega', 'bilkul', 'zaroor', 'ji', 'jee',
   'ஆம்', 'ஆமாம்', 'ஆமா', 'சரி', 'ஓகே',
   'हाँ', 'हां', 'जी', 'बिल्कुल', 'सही', 'अच्छा', 'ठीक',
@@ -37,9 +51,22 @@ const CONFIRM_FILLER = new Set([
   'please', 'pls', 'bhaiya', 'bhai', 'sir', 'madam', 'it', 'is', 'the', 'that', 'this',
   'toh', 'to', 'now', 'thanks', 'thank', 'you', 'hai', 'hain', 'है', 'हैं', 'जी',
   'हाँ', 'हां', 'सही', 'ठीक', 'हो', 'गया', 'ஆம்', 'சரி', 'ஆமாம்', 'ஆமா',
-  'theek', 'thik', 'accha', 'achha', 'hai', 'na', 'ho', 'gaya', 'kar', 'karo',
-  'kro', 'kardo', 'do', 'dijiye', 'kijiye', 'aage', 'badhao', 'badha', 'chal',
+  'theek', 'thek', 'thik', 'accha', 'achha', 'hai', 'na', 'ho', 'gaya', 'kar', 'karo',
+  'kro', 'kardo', 'do', 'dijiye', 'kijiye', 'aage', 'badhao', 'badha', 'chal', 's',
+  'it', 'its', 'thats', 'okay', 'ok', 'a', 'an', 'for', 'me', 'my', 'all', 'right',
+  'bilkul', 'bhai', 'yaar', 'ji', 'haan', 'sounds', 'looks', 'seems',
 ]);
+
+// "don't change anything" / "change nahi karna" / "cancel mat karo" style negated commands.
+const NEGATED_CHANGE_RE = new RegExp(
+  [
+    "\\b(?:don'?t|do\\s+not|no\\s+need\\s+to|never|not|nahi[n]?|mat)\\s+(?:change|changing|badl\\w*|badal\\w*)\\b[^,.;!?]*",
+    '(?:कुछ\\s+)?(?:change|badl\\w*|badal\\w*|बदल\\w*)\\s+(?:नहीं|नही|मत|ना)\\s*(?:करो|कर|करना|karo|kro|karna)?[^,।.;!?]*',
+    '(?:बदल\\w*)\\s+(?:नहीं|नही|मत|ना)[^,।.;!?]*',
+    '(?:மாற்ற\\w*)\\s+(?:வேண்டாம்|இல்லை)[^,.;!?]*',
+  ].join('|'), 'i',
+);
+export const isNegatedChange = text => NEGATED_CHANGE_RE.test(normalizeText(text));
 
 const NEG_OR_CHANGE = new RegExp(
   [
@@ -52,16 +79,19 @@ const NEG_OR_CHANGE = new RegExp(
 export function isConfirm(text) {
   const s = normalizeText(text);
   if (!s) return false;
-  if (NEG_OR_CHANGE.test(s)) return false;
-  if (isStop(s) || isAbuse(s) || hasRefusal(s) || hasPrepaid(s) || asksForPromise(s)) return false;
-  if (looksLikeAddress(s) || isOffTopic(s)) return false;
-  if (parseSlot(s) || parseDatePhrase(s).found) return false;
-  const tokens = s.split(/[\s,.!?;:()"'\-–—]+/).filter(Boolean);
+  const base = s.replace(NEGATED_CHANGE_RE, ' ').replace(/\s+/g, ' ').trim();
+  if (!base) return false;
+  if (NEG_OR_CHANGE.test(base)) return false;
+  if (isStop(base) || isAbuse(base) || hasRefusal(base) || hasPrepaid(base) || asksForPromise(base)) return false;
+  if (looksLikeAddress(base) || isOffTopic(base)) return false;
+  if (parseSlot(base) || parseDatePhrase(base).found) return false;
+  const tokens = base.split(/[\s,.!?;:()"'\-–—]+/).filter(Boolean);
   if (!tokens.length) return false;
   let affirmative = false;
   for (const tok of tokens) {
-    if (AFFIRM.has(tok)) { affirmative = true; continue; }
-    if (CONFIRM_FILLER.has(tok)) continue;
+    const simple = collapseRepeats(tok);
+    if (AFFIRM.has(tok) || AFFIRM.has(simple)) { affirmative = true; continue; }
+    if (CONFIRM_FILLER.has(tok) || CONFIRM_FILLER.has(simple)) continue;
     return false;
   }
   return affirmative;
@@ -75,27 +105,45 @@ export function isPureNo(text) {
   const s = normalizeText(text);
   if (!s) return false;
   const tokens = s.split(/[\s,.!?;:()"'\-–—]+/).filter(Boolean);
-  return tokens.length > 0 && tokens.every(t => NO_TOKENS.has(t));
+  return tokens.length > 0 && tokens.every(t => NO_TOKENS.has(t) || NO_TOKENS.has(collapseRepeats(t)));
 }
 
-export const hasChangePhrase = text => new RegExp(
+const CHANGE_RE = new RegExp(
   [
     '\\b(change|badal|badlo|badal\\s+do|change\\s+it|instead|different|another|shift|reschedule|prepone|postpone|but|par|lekin|wait|actually)\\b',
     '(बदल|बदलो|अलग|लेकिन|इंतज़ार|रुको)',
     '(மாற்று|மாற்றவும்|வேறு|ஆனால்)',
   ].join('|'), 'i',
-).test(normalizeText(text));
+);
+export const hasChangePhrase = text => {
+  const s = normalizeText(text);
+  const base = s.replace(NEGATED_CHANGE_RE, ' ').replace(/\s+/g, ' ').trim();
+  return CHANGE_RE.test(base);
+};
 
 // ---------- slots ----------
 const SLOT_PATTERNS = [
-  ['morning', /\b(morning|morn|subah|subha|subeh|savere|saveri|sawere)\b|(सुबह|सवेरे|सुभ|காலை)/i],
-  ['afternoon', /\b(afternoon|noon|dopahar|dopehar|dopher|dopahr)\b|(दोपहर|दुपहर|மதியம்|பகல்)/i],
-  ['evening', /\b(evening|eve|shaam|sham|shyaam|shyam|sandhya|sandhiya)\b|(शाम|संध्या|மாலை)/i],
+  ['morning', /\b(morning|morn|subah|subha|subeh|savere|saveri|sawere)\b|(सुबह|सवेरे|सुभ|காலை)/giu],
+  ['afternoon', /\b(afternoon|afternon|noon|dopahar|dopehar|dopher|dopahr)\b|(दोपहर|दुपहर|மதியம்|பகல்)/giu],
+  ['evening', /\b(evening|eve|shaam|sham|shyaam|shyam|sandhya|sandhiya)\b|(शाम|संध्या|மாலை)/giu],
 ];
 export function parseSlot(text) {
-  const s = normalizeText(text);
-  for (const [slot, re] of SLOT_PATTERNS) if (re.test(s)) return slot;
-  return null;
+  const s = collapseRepeats(normalizeText(text));
+  const found = [];
+  for (const [slot, re] of SLOT_PATTERNS) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(s))) {
+      if (!isNegated(s, m.index, m.index + m[0].length)) {
+        found.push({ index: m.index, slot });
+      }
+      if (m.index === re.lastIndex) re.lastIndex++;
+    }
+  }
+  if (!found.length) return null;
+  found.sort((a, b) => a.index - b.index);
+  const choices = [...new Set(found.map(f => f.slot))];
+  return choices.length === 1 ? choices[0] : null;
 }
 
 // ---------- dates (IST) ----------
@@ -154,56 +202,86 @@ const WEEKDAY_ALT = WEEKDAY_KEYS.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&
 const WEEKDAY_RE = new RegExp(`(?<![\\p{L}\\p{M}])(${WEEKDAY_ALT})(?![\\p{L}\\p{M}])`, 'iu');
 
 // Day words with Unicode letter boundaries so "कल" does not match inside "निकल".
-const DAY_AFTER_RE = /\b(day\s+after\s+tomorrow|day\s+after|parso|parson)\b|(?<![\p{L}\p{M}])(परसों|परसो|நாளை\s*மறுநாள்)(?![\p{L}\p{M}])/iu;
-const TOMORROW_RE = /\b(tomorrow|tomorow|tommorow|tomorow|tmrw|tmr|kal|kall)\b|(?<![\p{L}\p{M}])(कल|நாளை)(?![\p{L}\p{M}])/iu;
-const TODAY_RE = /\b(today|aaj|ajj)\b|(?<![\p{L}\p{M}])(आज|இன்று|இன்னைக்கு)(?![\p{L}\p{M}])/iu;
-const IN_DAYS_RE = /\bin\s+([1-7])\s+days?\b|\b([1-7])\s+din\s+(?:baad|me|mein|later)\b|(?<![\p{L}\p{M}])([1-7])\s*दिन\s*(?:बाद|में)(?![\p{L}\p{M}])/iu;
+// Patterns are matched on collapsed text, so "parsso" -> "parso" and "tomorrow" -> "tomorow".
+const DAY_AFTER_RE = /\b(day\s+after\s+tomor+ow|day\s+after|parso|parson)\b|(?<![\p{L}\p{M}])(परसों|परसो|நாளை\s*மறுநாள்)(?![\p{L}\p{M}])/giu;
+const TOMORROW_RE = /\b(tomor+ow|tmrw|tmr|kal)\b|(?<![\p{L}\p{M}])(कल|நாளை)(?![\p{L}\p{M}])/giu;
+const TODAY_RE = /\b(today|aj)\b|(?<![\p{L}\p{M}])(आज|இன்று|இன்னைக்கு)(?![\p{L}\p{M}])/giu;
+const IN_DAYS_RES = [
+  /\b(?:in|after)\s+([1-7])\s+days?\b/gi,
+  /\b([1-7])\s+days?\s+(?:later|from\s+now)\b/gi,
+  /\b([1-7])\s+din\s+(?:bad|me|mein|later)\b/gi,
+  /(?<![\p{L}\p{M}])([1-7])\s*दिन\s*(?:बाद|में)(?![\p{L}\p{M}])/giu,
+];
+const DATE_OF_MONTH_RES = [
+  /\b([1-3]?\d)\s*(?:tarekh|tarikh|tarek|tarik)\b/gi,
+  /(?<![\p{L}\p{M}])([1-3]?\d)\s*(?:तारीख|தேதி)(?![\p{L}\p{M}])/giu,
+  /\b([1-3]?\d)(?:st|nd|rd|th)\s+ko\b/gi,
+];
+const MONTH_DAY_G_RE = new RegExp(MONTH_DAY_RE.source, 'giu');
+const DAY_MONTH_G_RE = new RegExp(DAY_MONTH_RE.source, 'giu');
+const WEEKDAY_G_RE = new RegExp(WEEKDAY_RE.source, 'giu');
+const YMD_RE = /\b(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})\b/g;
+const DMY_RE = /\b(\d{1,2})[-/.](\d{1,2})(?:[-/.](\d{2,4}))?\b/g;
 
 const mkDate = (y, m, d) => `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 
+function dateInMonth(day, today) {
+  let y = Number(today.slice(0, 4));
+  let mo = Number(today.slice(5, 7));
+  if (day < Number(today.slice(8, 10))) {
+    mo += 1;
+    if (mo > 12) { mo = 1; y += 1; }
+  }
+  return mkDate(y, mo, day);
+}
+
 export function parseDatePhrase(text, now = new Date()) {
-  const s = normalizeText(text);
+  const s = collapseRepeats(normalizeText(text));
   const result = dateStr => ({ found: true, date: dateStr, ...validateDate(dateStr, now) });
   const today = istDateString(now);
   const year = Number(today.slice(0, 4));
+  const cands = [];
 
-  // YYYY-MM-DD
-  let m = s.match(/\b(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})\b/);
-  if (m) return result(mkDate(m[1], m[2], m[3]));
+  const add = (re, make) => {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(s))) {
+      const d = make(m);
+      if (d) cands.push({ start: m.index, end: m.index + m[0].length, date: d });
+      if (m.index === re.lastIndex) re.lastIndex++;
+    }
+  };
 
-  // DD-MM or DD-MM-YYYY (Indian order)
-  m = s.match(/\b(\d{1,2})[-/.](\d{1,2})(?:[-/.](\d{2,4}))?\b/);
-  if (m) {
+  add(YMD_RE, m => mkDate(m[1], m[2], m[3]));
+  add(DMY_RE, m => {
     let y = m[3] ? Number(m[3]) : year;
     if (y < 100) y += 2000;
     const d = Number(m[1]), mo = Number(m[2]);
-    if (d >= 1 && d <= 31 && mo >= 1 && mo <= 12) return result(mkDate(y, mo, d));
-  }
-
-  // 25 December / December 25
-  if ((m = s.match(MONTH_DAY_RE))) return result(mkDate(year, MONTHS[m[2].toLowerCase()], Number(m[1])));
-  if ((m = s.match(DAY_MONTH_RE))) return result(mkDate(year, MONTHS[m[1].toLowerCase()], Number(m[2])));
-
-  // Relative day words: check "day after tomorrow" before "tomorrow".
-  if (DAY_AFTER_RE.test(s)) return result(addDays(today, 2));
-  if (TOMORROW_RE.test(s)) return result(addDays(today, 1));
-  if (TODAY_RE.test(s)) return result(today);
-
-  // in N days
-  m = s.match(IN_DAYS_RE);
-  if (m) {
-    const n = Number(m[1] || m[2] || m[3]);
-    if (n >= 1 && n <= 7) return result(addDays(today, n));
-  }
-
-  // Weekday name
-  m = s.match(WEEKDAY_RE);
-  if (m) {
+    if (d >= 1 && d <= 31 && mo >= 1 && mo <= 12) return mkDate(y, mo, d);
+    return null;
+  });
+  add(MONTH_DAY_G_RE, m => mkDate(year, MONTHS[m[2].toLowerCase()], Number(m[1])));
+  add(DAY_MONTH_G_RE, m => mkDate(year, MONTHS[m[1].toLowerCase()], Number(m[2])));
+  add(DAY_AFTER_RE, () => addDays(today, 2));
+  add(TOMORROW_RE, () => addDays(today, 1));
+  add(TODAY_RE, () => today);
+  for (const re of IN_DAYS_RES) add(re, m => {
+    const n = Number(m[1]);
+    return n >= 1 && n <= 7 ? addDays(today, n) : null;
+  });
+  for (const re of DATE_OF_MONTH_RES) add(re, m => dateInMonth(Number(m[1]), today));
+  add(WEEKDAY_G_RE, m => {
     const target = WEEKDAYS[m[1].toLowerCase()];
     const delta = (target - weekdayOf(today) + 7) % 7;
-    return result(addDays(today, delta));
-  }
+    return addDays(today, delta);
+  });
 
+  // Prefer the earliest non-negated mention; longer matches win over inner words.
+  cands.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
+  for (const c of cands) {
+    if (isNegated(s, c.start, c.end)) continue;
+    return result(c.date);
+  }
   return { found: false };
 }
 
@@ -234,8 +312,9 @@ export function looksLikeAddress(t) {
   return false;
 }
 
-const PINCODE_KEYWORD_RE = /(?:pincode|pin\s*code|pin\s*no\.?|pin|पिनकोड|पिन\s*कोड|पिन|பின்கோடு|பின்\s*கோடு)\s*[:\-]?\s*(\d{4,7})/iu;
-const PINCODE_BARE_RE = /(?<![\d])([1-9]\d{4,5})(?![\d])/;
+const PINCODE_KEYWORD_RE = /(?:pincode|pin\s*code|pin\s*no\.?|pin|पिनकोड|पिन\s*कोड|पिन|பின்கோடு|பின்\s*கோடு)\s*[:\-]?\s*(\d{4,7})/giu;
+const PINCODE_BARE_RE = /(?<![\d])([1-9]\d{4,6})(?![\d])/g;
+const PINCODE_WORD_RE = /\b(?:pincode|pin\s*code|pin\s*no\.?|pin)\b|(?:पिनकोड|पिन\s*कोड|पिन|பின்கோடு|பின்\s*கோடு)/giu;
 const LANDMARK_RES = [
   /\blandmark\s*[:\-]?\s*([^,\n]+?)(?=\s*,|\s*(?:pincode|pin\b|पिनकोड|பின்கோடு|\b[1-9]\d{4,6}\b)|$)/i,
   /\b(?:near|opposite|opp\.?|beside|next\s+to|close\s+to)\s+([^,\n]+?)(?=\s*,|\s*(?:pincode|pin\b|पिनकोड|பின்கோடு|\b[1-9]\d{4,6}\b)|$)/i,
@@ -244,24 +323,45 @@ const LANDMARK_RES = [
   /([^,.\n]+?)\s+(?:அருகில்|அருகே|அருகாமையில்|எதிரில்)/u,
 ];
 
-const FILLER_SEGMENT_RE = /^(sorry|maaf|maafi|माफ़ कीजिए|माफ कीजिए|माफ़|माफ|மன்னிக்கவும்|it|is|it\s+is|is\s+it|it's|this|hai|h|hain|correct|sahi|sahi hai|theek|thik|please|pls|sir|madam|ji|to|toh|ye|yeh|vo|wo|actually|no|na|ok|okay|yes|haan|हाँ|हां|ஆம்|சரி|है|ஆम|यह|वह|और|and|aur|மற்றும்)$/iu;
+const FILLER_SEGMENT_RE = /^(sorry|maaf|maafi|माफ़ कीजिए|माफ कीजिए|माफ़|माफ|மன்னிக்கவும்|it|is|it\s+is|is\s+it|it's|this|hai|h|hain|correct|sahi|sahi hai|theek|thik|please|pls|sir|madam|ji|to|toh|ye|yeh|vo|wo|actually|no|na|ok|okay|yes|haan|हाँ|हां|ஆம்|சரி|है|आम|यह|वह|और|and|aur|மற்றும்|nahi|nahin|nai|mat|ho|ko|ki|ka|ke|se|me|mein|pin|pincode|code|galat|badal|badlo|change|karo|kar|kro|kardo|do|dena|dijiye|bas|sirf|yaar|bhai|namba|number|missing|wrong|incomplete|complete|full|also|plus|hi|hello|hey|thank|thanks|dhanyavad|shukriya|jagah|badle|liye)$/iu;
+
+// Drop a leading chat clause like "ghar ka namba missing hai:" or "can you deliver it at my office?" before the address itself.
+function stripAddressLead(body) {
+  const m = body.match(/\b(flat|plot|house|h\.?\s*no\.?|door|building|apartment|apartments|sector|block|room|floor|shop|ward|makan)\b\s*[:\-]?\s*[A-Za-z0-9]/i);
+  if (!m || m.index === 0) return body;
+  const prefix = body.slice(0, m.index);
+  if (/\d{4,}/.test(prefix)) return body;
+  if (/(address|ghar|ghar\s+ka|pata|पता|घर|முகவரி|office|deliver|wrong|galat|missing|namba|number|incomplete|complete|full)/iu.test(prefix)) {
+    return body.slice(m.index).trim();
+  }
+  return body;
+}
 
 export function parseAddress(text) {
   let body = String(text ?? '').trim();
   for (const re of ADDRESS_PREFIXES) body = body.replace(re, '').trim();
+  body = stripAddressLead(body);
 
-  const pinMatch = body.match(PINCODE_KEYWORD_RE);
-  let pincode = null, pinSpan = null;
-  if (pinMatch) {
-    pincode = pinMatch[1];
-    pinSpan = [pinMatch.index, pinMatch.index + pinMatch[0].length];
-  } else {
-    const bare = body.match(PINCODE_BARE_RE);
-    if (bare) {
-      pincode = bare[1];
-      pinSpan = [bare.index, bare.index + bare[0].length];
+  // Collect all pincode candidates, ignore negated/old ones, and keep the latest valid mention.
+  const pins = [];
+  const addPins = re => {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(body))) {
+      const start = m.index + (m[0].length - m[1].length);
+      const end = start + m[1].length;
+      if (!pins.some(p => p.start === start && p.end === end)) {
+        pins.push({ start, end, value: m[1], negated: isNegated(body, start, end) });
+      }
+      if (m.index === re.lastIndex) re.lastIndex++;
     }
-  }
+  };
+  addPins(new RegExp(PINCODE_KEYWORD_RE.source, 'giu'));
+  addPins(new RegExp(PINCODE_BARE_RE.source, 'g'));
+  pins.sort((a, b) => a.start - b.start);
+  const positivePins = pins.filter(p => !p.negated);
+  const chosenPin = positivePins.length ? positivePins[positivePins.length - 1] : pins[0];
+  const pincode = chosenPin ? chosenPin.value : null;
 
   let landmark = null, landSpan = null;
   for (const re of LANDMARK_RES) {
@@ -275,12 +375,20 @@ export function parseAddress(text) {
     }
   }
 
-  // Remove landmark and pincode spans (descending order), then clean line1.
-  const spans = [pinSpan, landSpan].filter(Boolean).sort((a, b) => b[0] - a[0]);
+  // Remove landmark and all pincode spans (merge overlaps, descending order), then clean line1.
+  const rawSpans = [...pins.map(p => [p.start, p.end]), landSpan].filter(Boolean).sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const [a, b] of rawSpans) {
+    if (merged.length && a <= merged[merged.length - 1][1]) {
+      merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], b);
+    } else merged.push([a, b]);
+  }
+  const spans = merged.sort((a, b) => b[0] - a[0]);
   let rest = body;
   for (const [a, b] of spans) rest = rest.slice(0, a) + ',' + rest.slice(b);
 
   rest = rest.replace(/^(?:it\s+is|this\s+is|it's|yeh\s+hai|ye\s+hai|यह\s+है)\s+/i, '');
+  rest = rest.replace(PINCODE_WORD_RE, ' ');
   const segments = rest
     .split(/[,\n]+/)
     .map(seg => seg.trim().replace(/^[.\-:;]+|[.\-:;]+$/g, '').trim())
@@ -301,7 +409,21 @@ const REFUSAL_RE = new RegExp(
     '(வேண்டாம்|ரத்து|திருப்பி|ஆர்டர் செய்யவில்லை|இனி வேண்டாம்|வாங்கவில்லை)',
   ].join('|'), 'i',
 );
-export const hasRefusal = t => REFUSAL_RE.test(normalizeText(t));
+// Remove negated refusal commands ("don't cancel", "cancel mat karo") and "discount nahi chahiye".
+const NEGATED_REFUSAL_RE = new RegExp(
+  [
+    "\\b(?:don'?t|do\\s+not|never|please\\s+don'?t|not|no\\s+need\\s+to)\\s+(?:cancel|return|reject|refuse|rto|send\\s+it\\s+back|mark\\s+return)\\b[^,.;!?]*",
+    "\\b(?:cancel|return|rto|reject|refuse)\\s+(?:mat|na|nahi[n]?|not)\\s*(?:karo|kro|kar|kardo|karna|kijiye|bhejo|dena)?\\b",
+    '(?:discount|refund|cashback|offer|discounts|छूट|डिस्काउंट|रिफंड|தள்ளுபடி)\\s+(?:nahi[n]?|nai|mat)\\s+chahiye\\b[^,.;!?]*',
+    '(?:cancel|wapas\\s+bhej\\w*|wapas\\s+kar\\w*|वापस\\s+भेज\\w*|वापस\\s+कर\\w*|रद्द)\\s*(?:मत|ना|नहीं|न\\s+करें)[^,।.;!?]*',
+    '(?:ரத்து|திருப்பி\\s*அனுப்ப\\w*)\\s*(?:வேண்டாம்|இல்லை)[^,.;!?]*',
+  ].join('|'), 'gi',
+);
+export const hasRefusal = t => {
+  const s = normalizeText(t);
+  const base = s.replace(NEGATED_REFUSAL_RE, ' ').replace(/\s+/g, ' ').trim();
+  return REFUSAL_RE.test(base);
+};
 
 const PREPAID_RE = new RegExp(
   [

@@ -1,4 +1,5 @@
 // Eval on pilot-pack sample conversations. Files under pilot-pack/ are never committed.
+import '../src/env.js';
 import { readFileSync } from 'node:fs';
 import { startFakeTms } from './fake-tms.mjs';
 import { start, reply } from '../src/agent.js';
@@ -9,7 +10,8 @@ import { llmEnabled, costInr } from '../src/llm.js';
 import { tpl } from '../src/messages.js';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const REMINDER_MS = Number(process.env.REMINDER_DELAY_MS) || 20;
+// Eval uses a fast reminder delay even when .env sets the production value (1 hour).
+const REMINDER_MS = Number(process.env.EVAL_REMINDER_DELAY_MS) || 20;
 const RESCUED = new Set(['reattempt', 'address_update', 'prepaid']);
 
 function idNumber(id) {

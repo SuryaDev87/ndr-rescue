@@ -12,29 +12,41 @@ export function costInr(tokens = {}) {
 }
 
 const INTENTS = new Set([
-  'reattempt', 'address', 'prepaid', 'rto', 'opt_out', 'abuse', 'redirect', 'no_promise', 'unclear',
+  'reattempt', 'address', 'prepaid', 'rto', 'opt_out', 'abuse', 'redirect', 'no_promise',
+  'confirm', 'change_request', 'unclear',
 ]);
 const SLOTS = new Set(['morning', 'afternoon', 'evening']);
 const LANGS = new Set(['en', 'hi', 'hinglish', 'ta']);
 
 const SYSTEM = `You help a delivery support chat for failed cash-on-delivery parcels.
 Return only one JSON object with keys: intent, date, slot, day_offset, language, reply.
-intent must be one of: reattempt, address, prepaid, rto, opt_out, abuse, redirect, no_promise, unclear.
+intent must be one of: reattempt, address, prepaid, rto, opt_out, abuse, redirect, no_promise, confirm, change_request, unclear.
 - reattempt: customer wants a new delivery day or time slot.
 - address: customer talks about a wrong or incomplete address.
 - prepaid: customer wants to pay online instead of cash on delivery.
-- rto: customer refuses the parcel or wants it returned.
+- rto: customer refuses the parcel or wants it returned. Ignore cancelled or negated requests ("don't cancel", "cancel mat karo").
 - opt_out: customer asks to stop messages.
 - abuse: insults or abuse.
 - redirect: off-topic question not about this delivery.
-- no_promise: customer asks for a refund, discount or free delivery.
+- no_promise: customer asks for a refund, discount or free delivery. A negated mention like "discount nahi chahiye" is not a request.
+- confirm: a confirmation (pending_action is set) or agreeing reply such as "yesss", "okkk done", "sounds good, go ahead", "don't change anything, it's fine".
+- change_request: customer wants to change the pending request but gave no new date, slot or address value.
 - unclear: anything else.
 date must be YYYY-MM-DD only if the customer named a specific day. day_offset is 0 for today, 1 for tomorrow, 2 for day after tomorrow, 3 for three days ahead. slot is morning, afternoon or evening. language is en, hi, hinglish or ta.
+If a message contains two requests, choose the one the customer named last with full date/slot details, but still set date/slot for a reattempt if present.
 Rules:
 - Never promise a refund, discount or free delivery.
 - Never claim that you changed anything. Code will ask for confirmation and save changes.
 - Keep reply short, polite, in the customer's language, and about this delivery.
 - Do not ask for bank details, OTPs or phone numbers.`;
+
+function retryAfterMs(v) {
+  if (!v) return -1;
+  const n = Number(v);
+  if (Number.isFinite(n) && n >= 0) return n * 1000;
+  const d = Date.parse(v);
+  return Number.isNaN(d) ? -1 : Math.max(0, d - Date.now());
+}
 
 function extractJson(text) {
   const s = String(text ?? '').trim().replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();
@@ -48,7 +60,7 @@ function extractJson(text) {
 
 export async function classifyMessage({
   text, lang, reason, today, allowed, pending, turn,
-}) {
+}, allowRetry = true) {
   if (!llmEnabled()) throw new Error('LLM not configured');
   const apiKey = process.env.LLM_API_KEY;
   const model = process.env.LLM_MODEL;
@@ -69,6 +81,8 @@ export async function classifyMessage({
           today,
           allowed_dates: allowed,
           pending_action: pending?.kind || null,
+          pending_date: pending?.body?.date || null,
+          pending_slot: pending?.body?.slot || null,
           turn: turn ?? 0,
         }),
       }],
@@ -87,7 +101,16 @@ export async function classifyMessage({
   } catch {
     throw new Error('LLM unavailable');
   }
-  if (!res.ok) throw new Error(`LLM ${res.status}`);
+  if (!res.ok) {
+    const err = new Error(res.status === 429 ? 'LLM 429 rate limited' : `LLM ${res.status}`);
+    err.status = res.status;
+    err.retryAfterMs = retryAfterMs(res.headers.get('retry-after'));
+    if (allowRetry && res.status === 429 && err.retryAfterMs >= 0 && err.retryAfterMs <= 3000) {
+      await new Promise(r => setTimeout(r, err.retryAfterMs));
+      return classifyMessage({ text, lang, reason, today, allowed, pending, turn }, false);
+    }
+    throw err;
+  }
 
   const json = await res.json();
   const raw = (json?.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');

@@ -1,1 +1,1 @@
-{"name":"ndr-rescue","type":"module","engines":{"node":">=20"},"scripts":{"start":"node src/server.js","test":"node --test","eval":"node scripts/eval.mjs"}}
+{"name":"ndr-rescue","type":"module","engines":{"node":">=20"},"scripts":{"start":"node src/server.js","test":"node --test","eval":"node scripts/eval.mjs","stress":"node scripts/stress.mjs","check":"node scripts/check-connections.mjs"},"dependencies":{"mongodb":"^7.10.1"}}
