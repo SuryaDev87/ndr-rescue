@@ -1,6 +1,8 @@
 # Dellivery NDR Rescue
 Chat agent that rescues failed COD deliveries, writes back to the TMS, and gives operations staff a live console.
 
+Live deployment: https://ndr-rescue-czqf.onrender.com
+
 ## Setup (Node 20+)
     npm install
     cp .env.example .env
@@ -10,16 +12,16 @@ Chat agent that rescues failed COD deliveries, writes back to the TMS, and gives
     npm run eval     # loads .env; uses local fake TMS + in-memory store
 Optional checks:
     npm run check    # test Gemini and MongoDB connections (no secrets printed)
-    npm run stress   # 40 new stress messages (needs Gemini key)
+    npm run stress   # 40 extra scenarios (uses Gemini if configured; rules-only otherwise)
 
-Open `http://localhost:3000/` and enter the `OPS_TOKEN` value to sign in to the operations console.
-Open `http://localhost:3000/chat` for the customer chat page (no login; it asks for an AWB).
+Open `http://localhost:3000/` (or the live URL above) and enter the `OPS_TOKEN` value to sign in to the operations console.
+Open `http://localhost:3000/chat` (or `/chat` on the live URL) for the customer chat page (no login; it asks for an AWB).
 
 ## Test logins
 - **Operations console (`/`)**: one shared token, no username and no password. Sign in with the
-  `OPS_TOKEN` value from `.env` or from the Render environment variables. If `OPS_TOKEN` is
-  unset or wrong, every ops route returns 401. No token is stored in the repository; set your
-  own value locally.
+  `OPS_TOKEN` value from `.env` or from the Render environment variables. `OPS_TOKEN` is shared
+  privately with the team and is never written in this repository or docs. If `OPS_TOKEN` is
+  unset or wrong, every ops route returns 401. Set your own value locally.
 - **Customer chat (`/chat`)**: no login. Enter a valid AWB (local fake TMS: `DLVVERIFY0001`) or
   open `/chat?awb=DLVVERIFY0001`.
 - **Eval routes** (local and contest live deployment, when `ENABLE_EVAL=true`): no auth. Keep
@@ -30,14 +32,16 @@ Open `http://localhost:3000/chat` for the customer chat page (no login; it asks 
 | Req | State |
 |---|---|
 | M1 discovery | done: `docs/discovery.md`, from the client brief and kickoff transcript |
-| M2 TMS client | built: retries, 30/min per-key limit, pagination, idempotency keys, read-back. Tested with the fake TMS; real sandbox polling/writes were not run locally (no `TMS_API_KEY` in local `.env`) |
-| M3 agent | built: rules first + Gemini when unsure; en/hi/hinglish/ta; one reminder then ops. Eval 300/300 rules-only; stress 40/40 (1 live Gemini call). Not checked by a native speaker |
+| M2 TMS client | built: retries on 500/503/429/timeout/lost reply with the same Idempotency-Key, 30/min per-key limit, pagination, read-back. Tests confirm no double reschedule. Tested with the fake TMS; real sandbox polling/writes were not run locally (no `TMS_API_KEY` in local `.env`) |
+| M3 agent | built: rules first + Gemini when unsure; en/hi/hinglish/ta; one reminder then ops. Eval 300/300 rules-only; stress 40/40 rules-only in the final check (Gemini path is covered by tests and `npm run check`). Not checked by a native speaker |
 | M4 write-back/timeline | built: idempotent writes; MongoDB or memory store; per-shipment timeline endpoint. Real MongoDB checks passed |
-| M5 console | built: live dashboard, search/filters, conversation viewer, human takeover, metrics, estimated RTO savings. APIs and a local fake-TMS flow tested; not click-tested in a real browser by the assistant |
-| M6 safety | built: phone/email/name/address masking in prompts, logs, APIs and timelines; opt-out stored in DB; security headers. `ENABLE_EVAL=true` risk is accepted and documented in `SECURITY.md` |
+| M5 console | built: live dashboard, search/filters, conversation viewer, human takeover, metrics with definitions from `docs/discovery.md`, estimated RTO savings, polling-off SLA guard, empty/loading/error and 401 states. APIs and fake-TMS flow tested; not click-tested in a real browser |
+| M6 safety | built: phone/email/name/address masking in prompts, logs, APIs and timelines; promise guard in four languages; STOP stores opt-out and sends nothing after; per-IP chat limit and daily Gemini cap; security headers. `ENABLE_EVAL=true` risk is accepted and documented in `SECURITY.md` |
+| Brand config (G2) | built: `config/brands.json` sets tone, allowed actions and languages per brand; unknown brands use safe defaults; prepaid and disallowed languages are blocked in code |
+| Eval and cost (G1) | built: `npm run eval` prints per-action outcome accuracy, train/holdout accuracy, cost per rescued shipment, and writes `docs/eval-results.md` with date and commit |
 | Intake | built: poller + webhook with shared dedupe; 30-minute contact SLA metric. Webhook accepts any POST when `WEBHOOK_SECRET` is unset |
 | Reminders | built: stored due time, one reminder, survives restart (sweeper) |
-| Customer chat `/chat` | built: WhatsApp-style bubbles, starts a conversation for an AWB, reuses the active chat for the same AWB, responsive, no CDN, DOM text nodes only. It is a web page, not a real WhatsApp Business integration. Public with per-IP rate limit and daily Gemini cap; closed chats reply briefly without writes (documented in `SECURITY.md`) |
+| Customer chat `/chat` | built: WhatsApp-style bubbles, starts a conversation for an AWB, reuses the active chat for the same AWB, responsive, no CDN, DOM text nodes only. It is a web page, not a real WhatsApp Business integration. Public with per-IP limit on `/chat` and `/api/chat/*`, daily Gemini cap on all routes; closed chats reply briefly without writes; after STOP nothing is sent (documented in `SECURITY.md`) |
 
 ## Operations console
 Console files are in `public/` (`index.html`, `styles.css`, `app.js`). The console is plain HTML/CSS/JS
@@ -88,8 +92,9 @@ Raw phone numbers are not stored; the store keeps a phone hash for opt-outs and 
 
 ### Deployment on Render (no Docker)
 - Build command: `npm install`; start command: `npm start`.
-- Set `OPS_TOKEN`, `MONGODB_URI`, `TMS_API_KEY`, `LLM_API_KEY`, `LLM_MODEL` and token prices in
-  Render environment variables. Keep secrets out of git.
+- Set `OPS_TOKEN`, `MONGODB_URI`, `TMS_API_KEY`, `LLM_API_KEY`, `LLM_MODEL`, token prices,
+  `LLM_DAILY_CAP` and `PUBLIC_RATE_LIMIT_PER_MIN` in Render environment variables. Keep secrets
+  out of git. `.env.example` lists all variables with placeholders only.
 - Set `ENABLE_EVAL=true` on the contest live deployment (required by the contest). This exposes
   `/api/eval/*` without `OPS_TOKEN`; the accepted risk is documented in `SECURITY.md`. Set
   `ENABLE_EVAL=false` after the contest. The console UI never calls or links to `/api/eval`.
@@ -103,8 +108,13 @@ Raw phone numbers are not stored; the store keeps a phone hash for opt-outs and 
   polling and write-backs share the 30 requests/minute per-key limit.
 - Webhook: `POST /api/webhooks/ndr` accepts `ndr.created` payloads and shares the same dedupe
   with polling. Set `WEBHOOK_SECRET` to require header `x-webhook-secret` or `?secret=`.
-- Contact SLA: the first message is saved at intake. `/api/ops` reports `contactedWithin30m`
-  and `within30mPct`.
+- Contact SLA: the first message is saved at intake. `/api/ops` reports `contactedWithin30m`,
+  `within30mPct` and `pollingEnabled`. When polling is off, the console shows the SLA as
+  "Not measured", not a misleading percentage.
+- Brand config: `config/brands.json` has per-brand `tone`, `allowedActions` and `languages`.
+  Unknown brands use the defaults (all four languages and all actions). `src/brands.js` enforces
+  the rules in code: a disallowed action is not offered or written, and a disallowed language
+  falls back to an allowed one. For example, `boAt` does not allow prepaid.
 - Timeline: `GET /api/ops/shipments/{awb}/timeline` (Bearer `OPS_TOKEN`) merges NDR intake
   events and every conversation entry for that shipment.
 - Reminders: saved as a stored due time and claimed atomically. One reminder is sent, then the
@@ -139,25 +149,26 @@ Raw phone numbers are not stored; the store keeps a phone hash for opt-outs and 
   `preferred_language`, now including `hinglish`). Reply language still follows the customer.
 
 ## Tests
-- `npm test`: 65 tests. Includes TMS client, agent, LLM fallback and 429, webhook/poller/reminder
+- `npm test`: 72 tests. Includes TMS client, agent, LLM fallback and 429, webhook/poller/reminder
   persistence, Step 4 tests for dashboard APIs, authorization, filters, pagination, masking,
   conversation viewer, takeover/reply/release, AI pause/resume, input validation and security
   headers, plus tests for chat reuse, per-AWB metrics, stable language labels, per-IP chat
-  rate limits, the daily Gemini cap, closed-chat replies and no messages after STOP.
-- `npm run eval`: 300/300 on the 300 sample conversations (train 240/240, holdout 60/60), rules
-  only (0 LLM tokens). The holdout split is 20% (conversation number divisible by 5) and was not
-  used to write rules.
+  limits, the daily Gemini cap, closed-chat replies, no messages after STOP, brand config,
+  PII typed in chat, TMS down handover, and TMS 500/429/timeout/lost-reply writes applying once.
+- `npm run eval`: 300/300 on the 300 sample conversations, rules only (0 LLM tokens) in the
+  saved run. The split is train 80% / holdout 20% (conversation number divisible by 5). Honest
+  note: all 300 samples were seen while building the rules, so the holdout is not a blind test.
+  Latest results, date and commit are in `docs/eval-results.md`.
+- `npm run stress`: 40 extra scenarios with a printed accuracy figure.
 - `npm run check`: checks Gemini and MongoDB connectivity without printing secrets.
 
 ## AI usage log
-- Starter code and docs generated with Claude. Add your own changes daily.
-- Steps 2 and 3 changes (agent logic, stress tests, MongoDB store, poller, webhook, timeline,
-  reminder persistence) were written with an AI coding agent.
-- Step 4 changes (operations console UI, ops APIs, takeover flow, tests and docs) were written
-  with an AI coding agent.
-- Step 5 changes (customer chat page and chat API, production eval config notes and risk
-  documentation, discovery doc, README test logins and status) were written with an AI coding
-  agent. No commit or deploy was done.
-- Follow-up changes (chat reuse per AWB, per-AWB metrics, stable console language label, per-IP
-  rate limit, daily Gemini cap with rules fallback, closed-chat reply with no writes, tests)
-  were written with an AI coding agent. No commit was done.
+- **Claude**: generated the starter code and initial docs.
+- **Freebuff** (AI coding agent): wrote the agent logic, TMS client hardening, MongoDB store,
+  poller, webhook, timeline, reminders, operations console and APIs, customer chat page/API,
+  tests, brand config, eval/stress reporting, docs and this final polish pass. No commit was
+  made by the agent in this pass.
+- **Gemini**: not used to write code. It runs inside the app to classify unclear messages and
+  draft short replies when rules are unsure (masked prompts, brand rules, code validates and
+  performs every write). `npm run check` and `npm run stress` can call Gemini; `.env` holds the
+  private key and is never committed.

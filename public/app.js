@@ -167,7 +167,7 @@
       state.listData = data;
       state.page = data.pagination?.page || state.page;
       renderList();
-      renderSummary(data.metrics || {});
+      renderSummary(data.metrics || {}, data.pollingEnabled !== false);
       renderBreakdowns(data.metrics || {});
       renderReasonOptions(data.metrics || {});
       $('last-refresh').textContent = 'Updated ' + formatClock(new Date().toISOString());
@@ -298,14 +298,17 @@
     }
   }
 
-  function renderSummary(m) {
+  function renderSummary(m, pollingEnabled = true) {
     const cards = $('summary-cards');
     clear(cards);
+    const pollingOff = pollingEnabled === false;
+    const totalNdrs = m.totalNdrs ?? 0;
+    const contactSub = pollingOff ? 'SLA not measured (polling off)' : `${m.within30mPct ?? 0}% within 30 min`;
     const entries = [
-      { key: '', label: 'Total NDRs', value: m.totalNdrs ?? 0, sub: 'NDR events received' },
-      { key: 'contacting', label: 'Contacted', value: m.contacted ?? 0, sub: `${m.within30mPct ?? 0}% within 30 min` },
+      { key: '', label: 'Total NDRs', value: totalNdrs, sub: 'One per AWB' },
+      { key: 'contacting', label: 'Contacted', value: m.contacted ?? 0, sub: contactSub },
       { key: 'rescued', label: 'Rescued', value: m.rescued ?? 0, sub: 'Reattempt, address or prepaid' },
-      { key: 'rescued', label: 'Rescue rate', value: (m.rescueRatePct ?? 0) + '%', sub: 'Of all NDR shipments' },
+      { key: 'rescued', label: 'Rescue rate', value: (m.rescueRatePct ?? 0) + '%', sub: 'Rescued / all NDR shipments' },
       { key: 'pending', label: 'Pending', value: m.pending ?? 0, sub: `${m.contacting ?? 0} in active chat` },
       { key: 'escalated', label: 'Escalated', value: m.escalated ?? 0, sub: 'Handed to operations' },
       { key: 'takeover', label: 'Human takeover', value: m.humanTakeover ?? 0, sub: 'Operations in control' },
@@ -330,8 +333,16 @@
       $('estimate-value').textContent = '—';
       $('estimate-note').textContent = 'Estimate only. Assumes a return-to-origin cost range; not confirmed savings.';
     }
-    $('sla-value').textContent = (m.within30mPct ?? 0) + '%';
-    $('sla-note').textContent = `${m.contactedWithin30m ?? 0} of ${m.totalNdrs ?? 0} NDRs got a first message within 30 minutes.`;
+    if (pollingOff) {
+      $('sla-value').textContent = 'Not measured';
+      $('sla-note').textContent = 'Polling is off. Contact within 30 minutes cannot be measured for manual or eval chats. Turn POLL_ENABLED on to measure the SLA.';
+    } else if (!totalNdrs) {
+      $('sla-value').textContent = '—';
+      $('sla-note').textContent = 'No NDRs yet. The contact SLA will show after the first NDR.';
+    } else {
+      $('sla-value').textContent = (m.within30mPct ?? 0) + '%';
+      $('sla-note').textContent = `${m.contactedWithin30m ?? 0} of ${totalNdrs} NDRs got a first message within 30 minutes.`;
+    }
   }
 
   function renderBreakdownTable(container, buckets, labelFn) {

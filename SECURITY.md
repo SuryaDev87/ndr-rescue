@@ -1,5 +1,8 @@
 # Security
-- Secrets only in `.env` or platform environment variables; never commit keys.
+- Secrets only in `.env` or platform environment variables; never commit keys. `.env` is in
+  `.gitignore`; `.env.example` has placeholders only.
+- A scan of the working tree and git history found no committed API keys, MongoDB URIs or
+  tokens. The local `.env` has real values and is ignored by git; keep it private.
 - `.env` is loaded by `npm start` and `npm run eval` without overriding shell variables.
 - Operations APIs (`/api/ops`, conversation, takeover, message, release, timeline) require
   `Authorization: Bearer <OPS_TOKEN>`. If `OPS_TOKEN` is missing, every ops route returns 401.
@@ -8,7 +11,14 @@
 - PII: phone/email/name and address parts are masked in prompts, logs, timelines and API views.
   The dashboard list and conversation viewer return `customerNameMasked` and `phoneMasked`
   (last 4 digits) only. Raw customer names, raw phones, TMS keys, phone hashes, pending address
-  bodies and drafts are not returned by the ops API.
+  bodies and drafts are not returned by the ops API. PII typed into chat (known customer name,
+  phone, address) is masked in chat API, ops API, timelines and logs.
+- Promise guard: refund, discount and free delivery requests/promises are checked in English,
+  Hindi, Hinglish and Tamil; unsafe LLM drafts are replaced by safe templates.
+- Brand config: `config/brands.json` sets tone, allowed actions and languages per brand. Code
+  enforces allowed actions before offering or writing them and falls back to an allowed language.
+  STOP/opt-out is always allowed and is never blocked by brand config. Unknown brands use safe
+  defaults.
 - Raw phone numbers are not stored in conversations; only a salted-by-purpose hash for opt-outs
   (used for STOP) and a masked display value.
 - Manual ops replies are logged to the timeline with PII masking like agent messages. Customer
@@ -67,7 +77,8 @@
   to letters, digits, `_` and `-` (max 64 chars); message text is 1-4000 characters and is
   saved masked like other messages. Customer chat reuses the active conversation for the same
   AWB. Messages after a chat is closed get a short reply and are not saved; after STOP, chat
-  and eval send nothing. Metrics count each AWB once.
+  and eval send nothing, ever. Metrics count each AWB once. The console shows the contact-SLA
+  metric as "Not measured" when polling is off.
 - Gaps: limits are in memory per process (not shared across multiple instances and reset on
   restart), per-tenant webhook signatures,
   TMS key encryption at rest, audit identity per ops user (currently a single shared OPS_TOKEN
