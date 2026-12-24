@@ -4,16 +4,20 @@ import '../src/env.js';
 import { startFakeTms } from './fake-tms.mjs';
 import { start, reply } from '../src/agent.js';
 import { store } from '../src/store.js';
-import { istDateString, addDays, weekdayOf } from '../src/nlu.js';
+import { istDateString, addDays, weekdayOf, allowedDates } from '../src/nlu.js';
 import { costInr, llmEnabled } from '../src/llm.js';
 
 const today = istDateString();
-const nextWeekday = (wd) => {
-  const delta = (wd - weekdayOf(today) + 7) % 7 || 7;
-  return delta;
-};
-const TUE = nextWeekday(2);
-const WED = nextWeekday(3);
+const WD_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const dayDiff = d => Math.round((Date.parse(d + 'T00:00:00Z') - Date.parse(today + 'T00:00:00Z')) / 86400000);
+const VALID_DATES = allowedDates();
+const NEXT_VALID = VALID_DATES.find(d => d > today) || VALID_DATES[0];
+const NEXT_WEEKDAY_NAME = WD_NAMES[weekdayOf(NEXT_VALID)];
+const NEXT_WEEKDAY_OFFSET = dayDiff(NEXT_VALID);
+const SECOND_VALID = VALID_DATES.find(d => d > NEXT_VALID) || NEXT_VALID;
+const SECOND_WEEKDAY_NAME = WD_NAMES[weekdayOf(SECOND_VALID)];
+const SECOND_WEEKDAY_OFFSET = dayDiff(SECOND_VALID);
+const DAY2_NUM = Number(addDays(today, 2).slice(8, 10));
 
 const S = (id, reason, lang, turns, expect) => ({ id, reason, lang: lang || 'en', turns, expect });
 
@@ -38,21 +42,21 @@ const scenarios = [
     { writes: [{ action: 'reattempt', offset: 2, slot: 'evening' }] }),
   S(10, 'CUSTOMER_NOT_REACHABLE', 'hi', ['haan bhai bilkul, kal subah', 'yes'],
     { writes: [{ action: 'reattempt', offset: 1, slot: 'morning' }] }),
-  S(11, 'CUSTOMER_NOT_REACHABLE', 'hinglish', ['sunday nahi, tuesday morning', 'haan'],
-    { writes: [{ action: 'reattempt', offset: TUE, slot: 'morning' }] }),
+  S(11, 'CUSTOMER_NOT_REACHABLE', 'hinglish', [`sunday nahi, ${NEXT_WEEKDAY_NAME} morning`, 'haan'],
+    { writes: [{ action: 'reattempt', offset: NEXT_WEEKDAY_OFFSET, slot: 'morning' }] }),
   S(12, 'CUSTOMER_NOT_REACHABLE', 'en', ['day after tomorrow nahi, tomorrow evening', 'yes'],
     { writes: [{ action: 'reattempt', offset: 1, slot: 'evening' }] }),
   S(13, 'CUSTOMER_NOT_REACHABLE', 'hinglish', ['aaj nahi, parso evening', 'haan'],
     { writes: [{ action: 'reattempt', offset: 2, slot: 'evening' }] }),
   S(14, 'CUSTOMER_NOT_REACHABLE', 'en', ['tomorrow evening only, not morning', 'yes'],
     { writes: [{ action: 'reattempt', offset: 1, slot: 'evening' }] }),
-  S(15, 'CUSTOMER_NOT_REACHABLE', 'en', ['wednesday works', 'evening', 'yes'],
-    { writes: [{ action: 'reattempt', offset: WED, slot: 'evening' }] }),
+  S(15, 'CUSTOMER_NOT_REACHABLE', 'en', [`${SECOND_WEEKDAY_NAME} works`, 'evening', 'yes'],
+    { writes: [{ action: 'reattempt', offset: SECOND_WEEKDAY_OFFSET, slot: 'evening' }] }),
   S(16, 'CUSTOMER_NOT_REACHABLE', 'hinglish', ['25th ko bhej do', 'parso shaam', 'haan'],
     { writes: [{ action: 'reattempt', offset: 2, slot: 'evening' }] }),
   S(17, 'CUSTOMER_NOT_REACHABLE', 'en', ['bring it after 2 days in the evening', 'yes'],
     { writes: [{ action: 'reattempt', offset: 2, slot: 'evening' }] }),
-  S(18, 'CUSTOMER_NOT_REACHABLE', 'hinglish', ['23 tareekh ko shaam me bhejna', 'haan'],
+  S(18, 'CUSTOMER_NOT_REACHABLE', 'hinglish', [`${DAY2_NUM} tareekh ko shaam me bhejna`, 'haan'],
     { writes: [{ action: 'reattempt', offset: 2, slot: 'evening' }] }),
   S(19, 'CUSTOMER_NOT_REACHABLE', 'hinglish', ['aaj hi nahi, kal shaam ko aana', 'yes'],
     { writes: [{ action: 'reattempt', offset: 1, slot: 'evening' }] }),
@@ -167,7 +171,9 @@ async function main() {
   await fake.close();
 
   const failed = results.filter(r => r.fails.length);
-  console.log(`\nPassed ${results.length - failed.length}/${results.length}`);
+  const accuracy = results.length ? (100 * (results.length - failed.length) / results.length).toFixed(1) : '0.0';
+  console.log(`\nPassed ${results.length - failed.length}/${results.length} (accuracy ${accuracy}%)`);
+  console.log(`Accuracy: ${accuracy}%`);
   if (failed.length) {
     console.log('\nFAILURES:');
     for (const r of failed) {

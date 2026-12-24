@@ -1,6 +1,7 @@
 // Eval on pilot-pack sample conversations. Files under pilot-pack/ are never committed.
 import '../src/env.js';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { execSync } from 'node:child_process';
 import { startFakeTms } from './fake-tms.mjs';
 import { start, reply } from '../src/agent.js';
 import { store } from '../src/store.js';
@@ -103,14 +104,17 @@ async function main() {
     totalTokens.output += c.tokens?.output || 0;
     if (RESCUED.has(c.outcome)) rescued++;
 
+    const expectedOutcome = gold.action === 'opt_out' ? 'opt-out' : gold.action;
+    const gotOutcome = c.outcome || c.lastAction || 'none';
     results.push({
       id: conv.conversation_id,
       split: isHoldout(conv.conversation_id) ? 'holdout' : 'train',
       language: conv.language,
       reason: conv.reason_code,
       expected: gold.action,
-      got: c.outcome || c.lastAction || 'none',
+      got: gotOutcome,
       lastAction: c.lastAction,
+      outcomeCorrect: gotOutcome === expectedOutcome,
       pass,
       detail,
       turns: conv.customer_turns,
@@ -127,21 +131,39 @@ async function main() {
   const train = summary(results.filter(r => r.split === 'train'));
   const holdout = summary(results.filter(r => r.split === 'holdout'));
   const byAction = {};
+  const byOutcome = {};
   for (const r of results) {
-    byAction[r.expected] ??= { train: [0, 0], holdout: [0, 0] };
+    byAction[r.expected] ??= { train: [0, 0], holdout: [0, 0], all: [0, 0] };
     const bucket = byAction[r.expected][r.split];
     bucket[1]++;
     if (r.pass) bucket[0]++;
+    byAction[r.expected].all[1]++;
+    if (r.pass) byAction[r.expected].all[0]++;
+
+    byOutcome[r.expected] ??= { train: [0, 0], holdout: [0, 0], all: [0, 0] };
+    const ob = byOutcome[r.expected][r.split];
+    ob[1]++;
+    if (r.outcomeCorrect) ob[0]++;
+    byOutcome[r.expected].all[1]++;
+    if (r.outcomeCorrect) byOutcome[r.expected].all[0]++;
   }
+  const fmt = b => `${b[0]}/${b[1]}${b[1] ? ` (${(100 * b[0] / b[1]).toFixed(1)}%)` : ''}`;
 
   const totalCost = costInr(totalTokens);
-  console.log(`Eval on ${results.length} sample conversations (${llmEnabled() ? 'Gemini enabled' : 'rules only, no LLM key'})`);
+  const costPerRescue = rescued ? totalCost / rescued : 0;
+  const mode = llmEnabled() ? 'Gemini enabled' : 'rules only, no LLM key';
+  console.log(`Eval on ${results.length} sample conversations (${mode})`);
+  console.log('Note: all 300 samples were seen while building the rules, so the holdout is not blind.');
   console.log(`Overall: ${all.pass}/${all.total} (${all.pct}%)`);
-  console.log(`Train  (80%): ${train.pass}/${train.total} (${train.pct}%)`);
-  console.log(`Holdout(20%): ${holdout.pass}/${holdout.total} (${holdout.pct}%)`);
-  console.log('\nBy expected action (train / holdout):');
+  console.log(`Train  (80%) accuracy: ${train.pass}/${train.total} (${train.pct}%)`);
+  console.log(`Holdout(20%) accuracy: ${holdout.pass}/${holdout.total} (${holdout.pct}%)`);
+  console.log('\nOutcome accuracy by expected action (train / holdout / overall):');
+  for (const [action, b] of Object.entries(byOutcome).sort()) {
+    console.log(`  ${action.padEnd(15)} train ${fmt(b.train)}  holdout ${fmt(b.holdout)}  overall ${fmt(b.all)}`);
+  }
+  console.log('\nFull task pass by expected action (train / holdout / overall):');
   for (const [action, b] of Object.entries(byAction).sort()) {
-    console.log(`  ${action.padEnd(15)} train ${b.train[0]}/${b.train[1]}  holdout ${b.holdout[0]}/${b.holdout[1]}`);
+    console.log(`  ${action.padEnd(15)} train ${fmt(b.train)}  holdout ${fmt(b.holdout)}  overall ${fmt(b.all)}`);
   }
   console.log('\nFailures:');
   const fails = results.filter(r => !r.pass);
@@ -153,7 +175,58 @@ async function main() {
   console.log(`  LLM tokens: input=${totalTokens.input} output=${totalTokens.output}`);
   console.log(`  Total LLM cost (INR): ${totalCost.toFixed(4)}`);
   console.log(`  Rescued shipments (reattempt/address/prepaid): ${rescued}`);
-  console.log(`  Cost per rescued shipment (INR): ${rescued ? (totalCost / rescued).toFixed(4) : '0.0000'}`);
+  console.log(`  Cost per rescued shipment (INR): ${costPerRescue.toFixed(4)}`);
+
+  const now = new Date().toISOString();
+  let commit = 'unknown';
+  let dirty = false;
+  try { commit = execSync('git rev-parse --short HEAD', { encoding: 'utf8' }).trim(); } catch {}
+  try { dirty = Boolean(execSync('git status --porcelain', { encoding: 'utf8' }).trim()); } catch {}
+  const commitLine = dirty ? `\`${commit}\` (plus uncommitted working-tree changes)` : `\`${commit}\``;
+  const md = [
+    '# Eval results',
+    '',
+    `- Date (UTC): ${now}`,
+    `- Git commit: ${commitLine}`,
+    `- Command: \`npm run eval\``,
+    `- Dataset: \`pilot-pack/sample_conversations.jsonl\` (${results.length} samples)`,
+    `- Mode: ${mode}`,
+    '- Honest note: all 300 samples were seen while building the rules. The train/holdout split is deterministic (conversation number divisible by 5 is holdout), but the holdout is not a blind test.',
+    '',
+    '## Accuracy',
+    '',
+    '| Split | Passed | Total | Accuracy |',
+    '|---|---:|---:|---:|',
+    `| Overall | ${all.pass} | ${all.total} | ${all.pct}% |`,
+    `| Train (80%) | ${train.pass} | ${train.total} | ${train.pct}% |`,
+    `| Holdout (20%) | ${holdout.pass} | ${holdout.total} | ${holdout.pct}% |`,
+    '',
+    '## Outcome accuracy by expected action',
+    '',
+    '| Action | Train | Holdout | Overall |',
+    '|---|---|---|---|',
+    ...Object.entries(byOutcome).sort().map(([a, b]) => `| ${a} | ${fmt(b.train)} | ${fmt(b.holdout)} | ${fmt(b.all)} |`),
+    '',
+    '## Full task pass by expected action',
+    '',
+    '| Action | Train | Holdout | Overall |',
+    '|---|---|---|---|',
+    ...Object.entries(byAction).sort().map(([a, b]) => `| ${a} | ${fmt(b.train)} | ${fmt(b.holdout)} | ${fmt(b.all)} |`),
+    '',
+    '## Cost',
+    '',
+    `- LLM tokens: input=${totalTokens.input}, output=${totalTokens.output}`,
+    `- Total LLM cost (INR): ${totalCost.toFixed(4)}`,
+    `- Rescued shipments (reattempt/address/prepaid): ${rescued}`,
+    `- Cost per rescued shipment (INR): ${costPerRescue.toFixed(4)}`,
+    '',
+    '## Failures',
+    '',
+    fails.length ? fails.map(r => `- [${r.split}] ${r.id} (${r.language}, ${r.reason}) expected=${r.expected} got=${r.got}/${r.lastAction} ${r.detail}`).join('\n') : '- none',
+    '',
+  ].join('\n');
+  writeFileSync(new URL('../docs/eval-results.md', import.meta.url), md);
+  console.log(`\nSaved results to docs/eval-results.md (commit ${commit}, date ${now})`);
 }
 
 main().catch(e => { console.error(e); process.exit(1); });
