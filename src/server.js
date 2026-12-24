@@ -7,7 +7,8 @@ import {
 } from './agent.js';
 import { store, setStore } from './store.js';
 import { createMongoStore } from './mongo-store.js';
-import { intakeNdr } from './intake.js';
+import { intakeNdr, defaultTmsKey } from './intake.js';
+import { tms } from './tms.js';
 import { startPoller } from './poller.js';
 import {
   aggregate, parseOpsQuery, queryOps, serializeSummary, buildTimeline, badRequest,
@@ -27,6 +28,10 @@ const PUBLIC_FILES = new Map([
   ['/index.html', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
+  ['/chat', ['chat.html', 'text/html; charset=utf-8']],
+  ['/chat.html', ['chat.html', 'text/html; charset=utf-8']],
+  ['/chat.js', ['chat.js', 'text/javascript; charset=utf-8']],
+  ['/chat.css', ['chat.css', 'text/css; charset=utf-8']],
 ]);
 
 if (MONGODB_URI) {
@@ -66,6 +71,11 @@ async function conversationDetail(c) {
     costInr: c.costInr || 0,
     timeline,
   };
+}
+
+if (ENABLE_EVAL === 'true') {
+  // Required by the contest on the live deployment. See SECURITY.md for the accepted risk.
+  console.warn('warning: ENABLE_EVAL=true exposes /api/eval/* without OPS_TOKEN (see SECURITY.md)');
 }
 
 const server = http.createServer(async (req, res) => {
@@ -114,6 +124,53 @@ const server = http.createServer(async (req, res) => {
         console.error('webhook error: ' + (e?.message || 'unknown'));
         return send(503, { error: 'intake failed' });
       }
+    }
+
+    // Customer chat page API. Public on purpose: customers have no ops token.
+    // All TMS calls go through src/tms.js and use the server-side TMS key.
+    if (path === '/api/chat/start' && req.method === 'POST') {
+      const awb = typeof body.awb === 'string' ? body.awb.trim() : '';
+      if (!awb || awb.length > 64 || !/^[A-Za-z0-9_-]+$/.test(awb)) throw badRequest('awb is required');
+      const key = defaultTmsKey();
+      if (!key) return send(503, { error: 'chat is not configured' });
+      try {
+        const r = await tms(key, `/v1/ndr?awb=${encodeURIComponent(awb)}`);
+        if (!((r.data || [])[0])) return send(404, { error: 'AWB not found' });
+      } catch (e) {
+        console.error('chat lookup error: ' + (e?.message || 'unknown'));
+        return send(502, { error: 'could not reach TMS' });
+      }
+      const started = await start(awb, key);
+      const at = new Date().toISOString();
+      return send(200, {
+        conversation_id: started.conversation_id,
+        awb,
+        messages: (started.messages || []).map(m => ({ from: 'agent', text: m.text, at })),
+      });
+    }
+    const chatConv = path.match(/^\/api\/chat\/conversations\/([\w-]+)$/);
+    if (chatConv && req.method === 'GET') {
+      const c = await store.getConversation(chatConv[1]);
+      if (!c) return send(404, { error: 'conversation not found' });
+      const messages = (c.timeline || [])
+        .filter(e => e.from === 'customer' || e.from === 'agent' || e.from === 'ops')
+        .map(e => ({ from: e.from === 'customer' ? 'customer' : 'agent', text: e.text, at: e.at }));
+      return send(200, { conversation_id: c.id, awb: c.awb, status: c.status, messages });
+    }
+    const chatMsg = path.match(/^\/api\/chat\/conversations\/([\w-]+)\/messages$/);
+    if (chatMsg && req.method === 'POST') {
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!text) throw badRequest('text is required');
+      if (text.length > 4000) throw badRequest('text is too long');
+      const c = await store.getConversation(chatMsg[1]);
+      if (!c) return send(404, { error: 'conversation not found' });
+      const out = await reply(c, text);
+      const fresh = await store.getConversation(chatMsg[1]);
+      const at = new Date().toISOString();
+      return send(200, {
+        status: fresh?.status || c.status,
+        messages: (out || []).map(m => ({ from: 'agent', text: m.text, at })),
+      });
     }
 
     // Eval routes: keep paths and response shapes exactly. They are gated by ENABLE_EVAL only.

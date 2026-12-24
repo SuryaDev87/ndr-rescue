@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Dellivery Support</title>
+  <link rel="stylesheet" href="/chat.css">
+</head>
+<body>
+  <main class="phone">
+    <header class="chat-head">
+      <div class="avatar" aria-hidden="true">D</div>
+      <div class="who">
+        <strong id="chat-name">Dellivery Support</strong>
+        <span id="chat-sub">Delivery help chat</span>
+      </div>
+      <button id="new-chat-btn" class="head-btn hidden" type="button">New chat</button>
+    </header>
+
+    <section id="start-view" class="start-view">
+      <div class="start-card">
+        <h1>Chat with us</h1>
+        <p class="muted">Enter your AWB number to start a chat about a failed delivery.</p>
+        <form id="start-form" autocomplete="off">
+          <label for="awb-input">AWB number</label>
+          <input id="awb-input" name="awb" type="text" placeholder="e.g. DLV100001" maxlength="64" required>
+          <button type="submit" class="primary-btn">Start chat</button>
+        </form>
+        <p id="start-error" class="error" role="alert"></p>
+      </div>
+    </section>
+
+    <section id="chat-view" class="chat-view hidden">
+      <div id="messages" class="messages" aria-live="polite"></div>
+      <div id="typing" class="typing hidden" aria-label="Support is typing">
+        <span></span><span></span><span></span>
+      </div>
+      <form id="send-form" class="composer" autocomplete="off">
+        <label class="sr-only" for="msg-input">Message</label>
+        <input id="msg-input" type="text" placeholder="Type a message" maxlength="4000" required>
+        <button id="send-btn" type="submit" class="send-btn" aria-label="Send message">Send</button>
+      </form>
+    </section>
+  </main>
+  <script src="/chat.js"></script>
+</body>
+</html>

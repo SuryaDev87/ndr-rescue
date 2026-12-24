@@ -13,18 +13,31 @@ Optional checks:
     npm run stress   # 40 new stress messages (needs Gemini key)
 
 Open `http://localhost:3000/` and enter the `OPS_TOKEN` value to sign in to the operations console.
+Open `http://localhost:3000/chat` for the customer chat page (no login; it asks for an AWB).
+
+## Test logins
+- **Operations console (`/`)**: one shared token, no username and no password. Sign in with the
+  `OPS_TOKEN` value from `.env` or from the Render environment variables. If `OPS_TOKEN` is
+  unset or wrong, every ops route returns 401. No token is stored in the repository; set your
+  own value locally.
+- **Customer chat (`/chat`)**: no login. Enter a valid AWB (local fake TMS: `DLVVERIFY0001`) or
+  open `/chat?awb=DLVVERIFY0001`.
+- **Eval routes** (local and contest live deployment, when `ENABLE_EVAL=true`): no auth. Keep
+  them off in normal production; see `SECURITY.md`.
+- There are no named user accounts or roles yet. All ops users share the same token.
 
 ## Feature status
 | Req | State |
 |---|---|
-| M1 discovery | draft, from pilot pack |
-| M2 TMS client | retries, 30/min per-key limit, pagination, idempotency keys, read-back |
-| M3 agent | rules first + Gemini when unsure; en/hi/hinglish/ta; one reminder then ops |
-| M4 write-back/timeline | idempotent writes; MongoDB or memory store; per-shipment timeline endpoint |
-| M5 console | live dashboard, search/filters, conversation viewer, human takeover, metrics, estimated RTO savings |
-| M6 safety | phone/email/name/address masking in logs, APIS and timelines; opt-out stored in DB |
-| Intake | poller + webhook with shared dedupe; 30-minute contact SLA metric |
-| Reminders | stored due time, one reminder, survives restart (sweeper) |
+| M1 discovery | done: `docs/discovery.md`, from the client brief and kickoff transcript |
+| M2 TMS client | built: retries, 30/min per-key limit, pagination, idempotency keys, read-back. Tested with the fake TMS; real sandbox polling/writes were not run locally (no `TMS_API_KEY` in local `.env`) |
+| M3 agent | built: rules first + Gemini when unsure; en/hi/hinglish/ta; one reminder then ops. Eval 300/300 rules-only; stress 40/40 (1 live Gemini call). Not checked by a native speaker |
+| M4 write-back/timeline | built: idempotent writes; MongoDB or memory store; per-shipment timeline endpoint. Real MongoDB checks passed |
+| M5 console | built: live dashboard, search/filters, conversation viewer, human takeover, metrics, estimated RTO savings. APIs and a local fake-TMS flow tested; not click-tested in a real browser by the assistant |
+| M6 safety | built: phone/email/name/address masking in prompts, logs, APIs and timelines; opt-out stored in DB; security headers. `ENABLE_EVAL=true` risk is accepted and documented in `SECURITY.md` |
+| Intake | built: poller + webhook with shared dedupe; 30-minute contact SLA metric. Webhook accepts any POST when `WEBHOOK_SECRET` is unset |
+| Reminders | built: stored due time, one reminder, survives restart (sweeper) |
+| Customer chat `/chat` | built: WhatsApp-style bubbles, starts a conversation for an AWB, responsive, no CDN, DOM text nodes only. It is a web page, not a real WhatsApp Business integration. Public with no rate limit (documented in `SECURITY.md`) |
 
 ## Operations console
 Console files are in `public/` (`index.html`, `styles.css`, `app.js`). The console is plain HTML/CSS/JS
@@ -77,8 +90,11 @@ Raw phone numbers are not stored; the store keeps a phone hash for opt-outs and 
 - Build command: `npm install`; start command: `npm start`.
 - Set `OPS_TOKEN`, `MONGODB_URI`, `TMS_API_KEY`, `LLM_API_KEY`, `LLM_MODEL` and token prices in
   Render environment variables. Keep secrets out of git.
-- Set `ENABLE_EVAL=false` in production so the internal evaluation routes are disabled. The
-  console UI never calls or links to `/api/eval`.
+- Set `ENABLE_EVAL=true` on the contest live deployment (required by the contest). This exposes
+  `/api/eval/*` without `OPS_TOKEN`; the accepted risk is documented in `SECURITY.md`. Set
+  `ENABLE_EVAL=false` after the contest. The console UI never calls or links to `/api/eval`.
+  All other non-public routes need `Authorization: Bearer <OPS_TOKEN>`; the server returns 401
+  without it. The server logs a warning at startup while `ENABLE_EVAL=true`.
 - The server listens on `PORT`. Static console files are served from `public/`.
 
 ## Intake, timeline and reminders
@@ -95,11 +111,24 @@ Raw phone numbers are not stored; the store keeps a phone hash for opt-outs and 
   chat goes to ops. A customer reply cancels the reminder. A sweeper on startup sends overdue
   reminders after a restart.
 - `/api/eval/conversations` and `/api/eval/conversations/{id}/messages` keep their exact paths
-  and response shapes and stay behind `ENABLE_EVAL=true`. They are not exposed in the console
-  and should be disabled in production (`ENABLE_EVAL=false`).
+  and response shapes and stay behind `ENABLE_EVAL=true`. They are not exposed in the console.
+  The contest live deployment keeps `ENABLE_EVAL=true`; the accepted risk is in `SECURITY.md`.
+  Set `ENABLE_EVAL=false` after the contest.
+
+## Customer chat page (`/chat`)
+- Public page at `/chat` (`public/chat.html`, `chat.css`, `chat.js`). No external CDN or framework.
+- Enter an AWB to start: `POST /api/chat/start { "awb" }` calls the TMS through `src/tms.js`
+  with the server-side `TMS_API_KEY` (first key from `TMS_API_KEYS` or `TMS_API_KEY`).
+- Send a message: `POST /api/chat/conversations/{id}/messages { "text" }` calls the same agent
+  as the eval route and returns agent replies. `GET /api/chat/conversations/{id}` returns the
+  masked message history and status.
+- Messages use WhatsApp-style bubbles (agent left, customer right), timestamps, a typing
+  indicator and a mobile-first layout. The page uses text nodes only (no `innerHTML`).
+- Unknown AWBs return 404; missing `TMS_API_KEY` returns 503. Text is masked in the timeline
+  like all other messages.
 
 ## Tests
-- `npm test`: 58 tests. Includes TMS client, agent, LLM fallback and 429, webhook/poller/reminder
+- `npm test`: 59 tests. Includes TMS client, agent, LLM fallback and 429, webhook/poller/reminder
   persistence, plus Step 4 tests for dashboard APIs, authorization, filters, pagination, masking,
   conversation viewer, takeover/reply/release, AI pause/resume, input validation and security headers.
 - `npm run eval`: 300/300 on the 300 sample conversations (train 240/240, holdout 60/60), rules
@@ -113,3 +142,6 @@ Raw phone numbers are not stored; the store keeps a phone hash for opt-outs and 
   reminder persistence) were written with an AI coding agent.
 - Step 4 changes (operations console UI, ops APIs, takeover flow, tests and docs) were written
   with an AI coding agent.
+- Step 5 changes (customer chat page and chat API, production eval config notes and risk
+  documentation, discovery doc, README test logins and status) were written with an AI coding
+  agent. No commit or deploy was done.

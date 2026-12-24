@@ -92,11 +92,49 @@ Implemented:
   timeline events, validation, eval isolation, security headers and static file checks.
 - Docs updated: README, ARCHITECTURE, SECURITY, `.env.example`, this `progress.md`.
 
+### Local verification with synthetic data (not committed)
+- `scripts/fake-tms.mjs`: `startFakeTms()` accepts an optional `port`; default is still `0`
+  (random port), so tests and eval are unchanged.
+- `scripts/local-fake-tms.mjs`: local-only fake TMS on `127.0.0.1:4100` with one fresh
+  synthetic NDR `DLVVERIFY0001` (synthetic name `Asha Local Test`, phone `9000000001`, COD 499,
+  reason `CUSTOMER_NOT_REACHABLE`, language `en`). It never loads `.env` and never calls the
+  real TMS or any LLM.
+- `src/server.js`: optional `HOST` variable. With `HOST=127.0.0.1` the server binds localhost
+  only. Without `HOST` (Render), the bind is unchanged.
+- Local server setup: `ENV_FILE` points to a missing file so `src/env.js` skips `.env`; known
+  credential variables are cleared in the shell. `MONGODB_URI` is unset (memory store),
+  `TMS_URL` points to the fake TMS, `OPS_TOKEN` is a throwaway local token, and
+  `ENABLE_EVAL=true` is set only for the local process.
+- Actual workflow run with PowerShell commands:
+  - Server log: `store: memory (MONGODB_URI not set)` and
+    `poller: new=1 duplicate=0 old=0 errors=0`. Port 3100 listened on `127.0.0.1` only.
+  - Customer `tomorrow morning` → AI asked to confirm `2026-12-22` morning. Conversation
+    became `open` / `contacting`, `pendingKind=reattempt`, `llmCalls=0`.
+  - Takeover → `status=human`, `rescueStatus=human_takeover`, `takeoverBy=local-ops`.
+    Manual reply was saved as an `ops_message`.
+  - Customer `yes` during takeover → response `{"messages":[]}`. `agent_message` stayed 2
+    before and after; `tms_write` stayed 0 before and after; fake TMS stayed `NDR` with
+    `next_attempt=null`.
+  - Release → `takeover_released` in timeline. Next customer `yes` → AI reply and
+    `tms_write` (`reattempt 2026-12-22 morning`).
+  - Final conversation: `status=closed`, `rescueStatus=rescued`, `outcome=reattempt`.
+    Final fake TMS shipment: `status=REATTEMPT_SCHEDULED`, `next_attempt={date:2026-12-22,
+    slot:morning}`.
+  - Final dashboard metrics matched the one record: `totalNdrs=1`, `contacted=1`,
+    `rescued=1`, `rescueRatePct=100`, `pending=0`; `byLanguage.en` and
+    `byReason.CUSTOMER_NOT_REACHABLE` each `total=1, rescued=1`; estimated RTO saved INR 175
+    (range 150-200). Masked name `A*** L**** T***`, masked phone `••••••0001`.
+  - Local servers were stopped, ports 3100 and 4100 were closed, and temporary verification
+    scripts were removed. No commit, push or deploy was done.
+
 ## Verification results (Step 4)
-- `npm test`: 58/58 pass.
+- `npm test`: 59/59 pass (new test for fixed-port fake TMS operations and `HOST` binding).
 - `npm run eval`: 300/300 (train 240/240, holdout 60/60), 0 failures, 0 LLM tokens, 0 cost.
-- `npm run check`: Gemini OK, MongoDB OK (`ndr_rescue`).
+- `npm run check`: Gemini OK, MongoDB OK (`ndr_rescue`). This existing check reads `.env`;
+  it is separate from the local test process.
 - Local HTTP tests cover the console files, security headers, all ops APIs and takeover flow.
+- Local workflow verified end to end with fake TMS, memory store and synthetic data: poller
+  intake, conversation, takeover, AI pause, manual reply, release and TMS write-back.
 - Not verified: visual click-through of the console in a real browser was not done by the
   assistant. Tests and APIs pass. Real Render deployment of Step 4 was not done (no commit or
   push). Real TMS sandbox polling/webhook was not exercised because no `TMS_API_KEY` is set in
@@ -113,6 +151,9 @@ Implemented:
   INR 150-200), shown with a range and "estimate only" label. It is not confirmed savings.
 - One shared `OPS_TOKEN` and a free-text `by` label for takeover; no per-user accounts yet.
 - Console uses no external framework or CDN, so it works under a strict CSP and offline.
+- The local fake TMS helper is for manual verification only: data is in memory, it has one
+  synthetic NDR, and the NDR is fresh at startup. Restart the helper if it has run longer
+  than `POLL_MAX_AGE_MIN` (30 minutes).
 
 ## How to run
     npm install
@@ -121,6 +162,15 @@ Implemented:
     npm test
     npm run eval
     npm run check
+
+Local manual verification with synthetic data (PowerShell or any shell):
+- Terminal A: `node scripts/local-fake-tms.mjs` (fake TMS on `127.0.0.1:4100`).
+- Terminal B: start the server with `HOST=127.0.0.1`, `PORT=3100`, `MONGODB_URI` unset,
+  `ENV_FILE` pointing to a missing file, `TMS_URL=http://127.0.0.1:4100`,
+  `TMS_API_KEY=local-fake-key`, `OPS_TOKEN=local-verify-token`, `ENABLE_EVAL=true`,
+  `POLL_ENABLED=true`. Never use real tokens or the production database for this.
+- Open `http://127.0.0.1:3100/` and enter the local token. Customer messages can be simulated
+  with `POST /api/eval/conversations/{id}/messages` on this local server only.
 
 For production on Render: keep `ENABLE_EVAL=false`, set `OPS_TOKEN`, `MONGODB_URI`,
 `TMS_API_KEY`, `LLM_API_KEY`, `LLM_MODEL` and token prices as environment variables.
