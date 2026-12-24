@@ -41,6 +41,7 @@ const T = {
     unserviceable: 'We do not deliver to pincode {pincode}. Please send another pincode.',
     reminder: 'Reminder: your parcel is still waiting. Please reply to choose a new delivery time, address, prepaid payment, or cancel.',
     error: 'I could not save that yet. Our team will check and contact you.',
+    closed_reply: 'This chat is closed. Your request is already saved.',
   },
   hi: {
     initial_reattempt: 'नमस्ते, आपके पार्सल की डिलीवरी नहीं हो सकी। कृपया नया दिन और समय बताएं: सुबह, दोपहर या शाम। आज से 3 दिन तक, रविवार छोड़कर। बंद करने के लिए STOP लिखें।',
@@ -75,6 +76,7 @@ const T = {
     unserviceable: 'हम पिनकोड {pincode} पर डिलीवरी नहीं करते। कृपया दूसरा पिनकोड भेजें।',
     reminder: 'याद दिलाना: आपका पार्सल अभी इंतज़ार कर रहा है। कृपया नई डिलीवरी, पता, ऑनलाइन भुगतान या रद्द करने के लिए जवाब दें।',
     error: 'मैं इसे अभी सेव नहीं कर पाया। हमारी टीम जांच करके आपसे संपर्क करेगी।',
+    closed_reply: 'यह चैट बंद है। आपका अनुरोध पहले ही सेव हो चुका है।',
   },
   hinglish: {
     initial_reattempt: 'Hi, aapke parcel ki delivery nahi ho payi. Naye delivery ke liye din aur slot batayein: subah, dopahar ya shaam. Aaj se 3 din tak, Sunday chhod kar. Band karne ke liye STOP likhein.',
@@ -109,6 +111,7 @@ const T = {
     unserviceable: 'Hum pincode {pincode} par delivery nahi karte. Kripya dusra pincode bhejein.',
     reminder: 'Reminder: aapka parcel abhi wait kar raha hai. Kripya naya delivery time, address, online payment ya cancel ke liye reply karein.',
     error: 'Main ise abhi save nahi kar paya. Hamari team check karke aapse contact karegi.',
+    closed_reply: 'Yeh chat band hai. Aapka request pehle hi save ho chuka hai.',
   },
   ta: {
     initial_reattempt: 'வணக்கம், உங்கள் பார்சல் டெலிவரி தோல்வியடைந்தது. புதிய டெலிவரிக்கு நாள் மற்றும் நேரம் சொல்லுங்கள்: காலை, மதியம் அல்லது மாலை. இன்று முதல் 3 நாட்கள் வரை, ஞாயிறு தவிர. விலக STOP எழுதுங்கள்.',
@@ -143,6 +146,7 @@ const T = {
     unserviceable: 'நாங்கள் பின்கோடு {pincode} க்கு டெலிவரி செய்ய மாட்டோம். வேறு பின்கோடு அனுப்புங்கள்.',
     reminder: 'நினைவூட்டல்: உங்கள் பார்சல் இன்னும் காத்திருக்கிறது. புதிய டெலிவரி நேரம், முகவரி, ஆன்லைன் பணம் அல்லது ரத்து செய்ய பதிலளிக்கவும்.',
     error: 'அதை இப்போது சேமிக்க முடியவில்லை. எங்கள் டீம் பார்த்து உங்களை தொடர்பு கொள்ளும்.',
+    closed_reply: 'இந்த அரட்டை மூடப்பட்டது. உங்கள் கோரிக்கை ஏற்கனவே சேமிக்கப்பட்டது.',
   },
 };
 

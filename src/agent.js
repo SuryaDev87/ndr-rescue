@@ -33,7 +33,12 @@ function withLock(id, fn) {
 export const log = (c, from, text) => {
   const b = c.pending?.body || c.draft?.body;
   const address = b && typeof b === 'object' && (b.line1 || b.landmark || b.pincode) ? b : undefined;
-  c.timeline.push({ at: new Date().toISOString(), from, text: maskWith(text, { name: c.customerName, address }) });
+  c.timeline.push({
+    at: new Date().toISOString(),
+    from,
+    text: maskWith(text, { name: c.customerName, address }),
+    lang: c.lang || 'en',
+  });
 };
 
 const say = (c, text) => (log(c, 'agent', text), [{ text }]);
@@ -63,7 +68,8 @@ function stripReattemptClauses(text) {
   return kept.join(',').replace(/\s+/g, ' ').trim();
 }
 
-const ndrLang = pref => (pref === 'hi' ? 'hi' : pref === 'ta' ? 'ta' : 'en');
+const LANGS = new Set(['en', 'hi', 'hinglish', 'ta']);
+const ndrLang = pref => (LANGS.has(pref) ? pref : 'en');
 
 function scheduleReminder(c) {
   clearTimer(c.id);
@@ -123,6 +129,7 @@ function pushEvent(c, from, text, type) {
     at: new Date().toISOString(),
     from,
     text: maskWith(text, { name: c.customerName, address }),
+    lang: c.lang || 'en',
     ...(type ? { type } : {}),
   });
 }
@@ -219,6 +226,8 @@ export async function start(awb, key, opts = {}) {
       ? Number(ndr?.order_value ?? ndr?.cod_amount ?? ndr?.collectable_amount) : null,
     brand: ndr?.brand || null,
     lang: ndrLang(ndr?.customer?.preferred_language),
+    // Stable label for the console; lang still follows the customer's reply language.
+    initialLang: ndrLang(ndr?.customer?.preferred_language),
     timeline: [],
     startedAt: now,
     endedAt: null,
@@ -268,12 +277,20 @@ export async function start(awb, key, opts = {}) {
 export async function reply(c, text) {
   return withLock(c.id, async () => {
     const cur = (await store.getConversation(c.id)) || c;
+    // Closed chat: send a short reply only. Do not save the message or change the record.
+    // A customer who opted out with STOP gets no message at all, ever.
+    if (cur.status === 'closed') {
+      const optedOut = cur.outcome === 'opt-out'
+        || (cur.phoneHash && await store.isOptedOut(cur.phoneHash))
+        || await store.isOptedOut('awb:' + cur.awb);
+      if (optedOut) return [];
+      return [{ text: tpl(cur.lang, 'closed_reply') }];
+    }
     clearTimer(cur.id);
     // A customer reply cancels the pending reminder (it is not sent later, even after a restart).
     cur.reminderDueAt = null;
     cur.reminderClaimed = false;
     const raw = String(text ?? '');
-    if (cur.status === 'closed') { await store.saveConversation(cur); return []; }
 
     const bareStop = /^\s*(stop|unsubscribe)\s*$/i.test(raw.trim());
     const detected = bareStop ? null : detectLanguage(raw);
@@ -665,6 +682,8 @@ async function callLLM(cur, raw) {
     cur.costInr = costInr(cur.tokens);
     return res;
   } catch (e) {
+    // Daily Gemini cap: skip the LLM cleanly and let the rules handle the message.
+    if (e?.code === 'LLM_CAP') return null;
     log(cur, 'error', 'llm failed: ' + (e?.message || 'unknown'));
     return null;
   }

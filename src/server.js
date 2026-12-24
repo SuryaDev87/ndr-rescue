@@ -10,6 +10,7 @@ import { createMongoStore } from './mongo-store.js';
 import { intakeNdr, defaultTmsKey } from './intake.js';
 import { tms } from './tms.js';
 import { startPoller } from './poller.js';
+import { clientIp, checkPublicRateLimit } from './limits.js';
 import {
   aggregate, parseOpsQuery, queryOps, serializeSummary, buildTimeline, badRequest,
 } from './ops.js';
@@ -53,6 +54,12 @@ function webhookAuthorized(req, url) {
   return h === WEBHOOK_SECRET || url.searchParams.get('secret') === WEBHOOK_SECRET;
 }
 
+function chatMessages(c) {
+  return (c.timeline || [])
+    .filter(e => e.from === 'customer' || e.from === 'agent' || e.from === 'ops')
+    .map(e => ({ from: e.from === 'customer' ? 'customer' : 'agent', text: e.text, at: e.at }));
+}
+
 async function conversationDetail(c) {
   const [events, convs] = await Promise.all([
     store.getShipmentEvents(c.awb),
@@ -79,11 +86,12 @@ if (ENABLE_EVAL === 'true') {
 }
 
 const server = http.createServer(async (req, res) => {
-  const send = (code, data) => {
+  const send = (code, data, extraHeaders = {}) => {
     res.writeHead(code, {
       ...SECURITY_HEADERS,
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      ...extraHeaders,
     });
     res.end(JSON.stringify(data));
   };
@@ -97,6 +105,15 @@ const server = http.createServer(async (req, res) => {
     }
     const url = new URL(req.url, 'http://x');
     const path = url.pathname;
+
+    // Per-IP rate limit on the public chat page and chat API. Eval stays open for automated tests.
+    const limited = path === '/chat' || path === '/chat.html' || path.startsWith('/api/chat/');
+    if (limited) {
+      const rl = checkPublicRateLimit(clientIp(req));
+      if (!rl.allowed) {
+        return send(429, { error: 'too many requests' }, { 'Retry-After': String(rl.retryAfterSec) });
+      }
+    }
 
     if (req.method === 'GET' && PUBLIC_FILES.has(path)) {
       const [file, type] = PUBLIC_FILES.get(path);
@@ -131,6 +148,13 @@ const server = http.createServer(async (req, res) => {
     if (path === '/api/chat/start' && req.method === 'POST') {
       const awb = typeof body.awb === 'string' ? body.awb.trim() : '';
       if (!awb || awb.length > 64 || !/^[A-Za-z0-9_-]+$/.test(awb)) throw badRequest('awb is required');
+      // Reuse an active chat for the same AWB instead of creating a duplicate conversation.
+      const open = (await store.listConversationsByAwb(awb))
+        .filter(c => c.status !== 'closed')
+        .sort((a, b) => new Date(b.startedAt || 0) - new Date(a.startedAt || 0))[0];
+      if (open) {
+        return send(200, { conversation_id: open.id, awb, messages: chatMessages(open) });
+      }
       const key = defaultTmsKey();
       if (!key) return send(503, { error: 'chat is not configured' });
       try {
@@ -152,10 +176,7 @@ const server = http.createServer(async (req, res) => {
     if (chatConv && req.method === 'GET') {
       const c = await store.getConversation(chatConv[1]);
       if (!c) return send(404, { error: 'conversation not found' });
-      const messages = (c.timeline || [])
-        .filter(e => e.from === 'customer' || e.from === 'agent' || e.from === 'ops')
-        .map(e => ({ from: e.from === 'customer' ? 'customer' : 'agent', text: e.text, at: e.at }));
-      return send(200, { conversation_id: c.id, awb: c.awb, status: c.status, messages });
+      return send(200, { conversation_id: c.id, awb: c.awb, status: c.status, messages: chatMessages(c) });
     }
     const chatMsg = path.match(/^\/api\/chat\/conversations\/([\w-]+)\/messages$/);
     if (chatMsg && req.method === 'POST') {

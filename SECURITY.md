@@ -59,9 +59,16 @@
   write fails. STOP works during human takeover too, and takeover is cleared on opt-out.
 - Human takeover: only an authorized ops user can pause the AI, send a manual reply or release
   control. The AI never sends automated messages while `status=human`/`takeoverActive=true`.
-- Customer chat API: public and has no rate limit or login. It uses the server-side TMS key
-  from `TMS_API_KEY` (never returned). AWB input is limited to letters, digits, `_` and `-`
-  (max 64 chars); message text is 1-4000 characters and is saved masked like other messages.
-- Gaps: rate limit on public routes (including `/api/chat/*`), per-tenant webhook signatures,
+- Customer chat API: public and has no login. Per-IP rate limit on `/chat` and `/api/chat/*`
+  (`PUBLIC_RATE_LIMIT_PER_MIN`, default 30; excess requests get 429 with `Retry-After`).
+  `/api/eval/*` is not rate limited per IP. Daily Gemini call cap (`LLM_DAILY_CAP`, default
+  200, IST day) applies to all routes; when reached, rules handle the message without an LLM
+  call. Uses the server-side TMS key from `TMS_API_KEY` (never returned). AWB input is limited
+  to letters, digits, `_` and `-` (max 64 chars); message text is 1-4000 characters and is
+  saved masked like other messages. Customer chat reuses the active conversation for the same
+  AWB. Messages after a chat is closed get a short reply and are not saved; after STOP, chat
+  and eval send nothing. Metrics count each AWB once.
+- Gaps: limits are in memory per process (not shared across multiple instances and reset on
+  restart), per-tenant webhook signatures,
   TMS key encryption at rest, audit identity per ops user (currently a single shared OPS_TOKEN
   and free-text `by` label), CAPTCHA or phone verification on the customer chat.

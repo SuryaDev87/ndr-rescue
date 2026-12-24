@@ -1,5 +1,6 @@
 // Gemini wrapper. The LLM only classifies and drafts. Code validates and writes.
 import { mask } from './safety.js';
+import { consumeLlmCall } from './limits.js';
 
 const DEFAULT_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
@@ -62,6 +63,12 @@ export async function classifyMessage({
   text, lang, reason, today, allowed, pending, turn,
 }, allowRetry = true) {
   if (!llmEnabled()) throw new Error('LLM not configured');
+  // The daily cap covers every Gemini request, including a short Retry-After retry.
+  if (!consumeLlmCall()) {
+    const e = new Error('LLM daily cap reached');
+    e.code = 'LLM_CAP';
+    throw e;
+  }
   const apiKey = process.env.LLM_API_KEY;
   const model = process.env.LLM_MODEL;
   const base = (process.env.LLM_BASE_URL || DEFAULT_BASE).replace(/\/+$/, '');

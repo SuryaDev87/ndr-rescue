@@ -37,7 +37,7 @@ Open `http://localhost:3000/chat` for the customer chat page (no login; it asks 
 | M6 safety | built: phone/email/name/address masking in prompts, logs, APIs and timelines; opt-out stored in DB; security headers. `ENABLE_EVAL=true` risk is accepted and documented in `SECURITY.md` |
 | Intake | built: poller + webhook with shared dedupe; 30-minute contact SLA metric. Webhook accepts any POST when `WEBHOOK_SECRET` is unset |
 | Reminders | built: stored due time, one reminder, survives restart (sweeper) |
-| Customer chat `/chat` | built: WhatsApp-style bubbles, starts a conversation for an AWB, responsive, no CDN, DOM text nodes only. It is a web page, not a real WhatsApp Business integration. Public with no rate limit (documented in `SECURITY.md`) |
+| Customer chat `/chat` | built: WhatsApp-style bubbles, starts a conversation for an AWB, reuses the active chat for the same AWB, responsive, no CDN, DOM text nodes only. It is a web page, not a real WhatsApp Business integration. Public with per-IP rate limit and daily Gemini cap; closed chats reply briefly without writes (documented in `SECURITY.md`) |
 
 ## Operations console
 Console files are in `public/` (`index.html`, `styles.css`, `app.js`). The console is plain HTML/CSS/JS
@@ -126,11 +126,24 @@ Raw phone numbers are not stored; the store keeps a phone hash for opt-outs and 
   indicator and a mobile-first layout. The page uses text nodes only (no `innerHTML`).
 - Unknown AWBs return 404; missing `TMS_API_KEY` returns 503. Text is masked in the timeline
   like all other messages.
+- Starting again for an AWB with an active chat reuses that conversation and returns its
+  history. Metrics count each AWB once; `/api/eval/*` still creates a fresh conversation per
+  call, as specified.
+- A message after the chat is closed gets a short reply that the request is already saved.
+  Nothing is written (no timeline entry, no TMS call).
+- `PUBLIC_RATE_LIMIT_PER_MIN` (default 30) limits `/chat` and `/api/chat/*` per IP and returns
+  429 with `Retry-After`. `/api/eval/*` is not rate limited per IP, so automated tests can call
+  it often. `LLM_DAILY_CAP` (default 200 per IST day) limits Gemini calls on all routes,
+  including eval; when the cap is reached, rules handle the message.
+- The console language label stays at the conversation's starting language (from the NDR
+  `preferred_language`, now including `hinglish`). Reply language still follows the customer.
 
 ## Tests
-- `npm test`: 59 tests. Includes TMS client, agent, LLM fallback and 429, webhook/poller/reminder
-  persistence, plus Step 4 tests for dashboard APIs, authorization, filters, pagination, masking,
-  conversation viewer, takeover/reply/release, AI pause/resume, input validation and security headers.
+- `npm test`: 65 tests. Includes TMS client, agent, LLM fallback and 429, webhook/poller/reminder
+  persistence, Step 4 tests for dashboard APIs, authorization, filters, pagination, masking,
+  conversation viewer, takeover/reply/release, AI pause/resume, input validation and security
+  headers, plus tests for chat reuse, per-AWB metrics, stable language labels, per-IP chat
+  rate limits, the daily Gemini cap, closed-chat replies and no messages after STOP.
 - `npm run eval`: 300/300 on the 300 sample conversations (train 240/240, holdout 60/60), rules
   only (0 LLM tokens). The holdout split is 20% (conversation number divisible by 5) and was not
   used to write rules.
@@ -145,3 +158,6 @@ Raw phone numbers are not stored; the store keeps a phone hash for opt-outs and 
 - Step 5 changes (customer chat page and chat API, production eval config notes and risk
   documentation, discovery doc, README test logins and status) were written with an AI coding
   agent. No commit or deploy was done.
+- Follow-up changes (chat reuse per AWB, per-AWB metrics, stable console language label, per-IP
+  rate limit, daily Gemini cap with rules fallback, closed-chat reply with no writes, tests)
+  were written with an AI coding agent. No commit was done.

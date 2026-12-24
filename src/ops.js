@@ -8,6 +8,9 @@ export const RTO_LOW_INR = 150;
 export const RTO_HIGH_INR = 200;
 export const RTO_DEFAULT_INR = 175;
 
+// Stable console language label; the reply language (c.lang) can change during a chat.
+export const conversationLanguage = c => c.initialLang || c.lang || 'en';
+
 const isRescued = c => RESCUED_OUTCOMES.has(c.outcome);
 const hasCustomerReply = c => (c.timeline || []).some(e => e.from === 'customer');
 
@@ -56,7 +59,7 @@ export function serializeSummary(c) {
     orderValue: Number.isFinite(Number(c.orderValue)) && c.orderValue !== null && c.orderValue !== undefined
       ? Number(c.orderValue) : null,
     paymentMode: c.paymentMode || null,
-    language: c.lang || 'en',
+    language: conversationLanguage(c),
     reason: c.reason || null,
     brand: c.brand || null,
     city: c.city || '',
@@ -98,7 +101,7 @@ export function buildTimeline(events = [], conversations = []) {
         from: entry.from,
         text: mask(entry.text),
         conversation_id: c.id,
-        lang: c.lang || 'en',
+        lang: entry.lang || conversationLanguage(c),
       });
     }
   }
@@ -126,21 +129,37 @@ function rtoPerShipment() {
   return Number.isFinite(n) && n > 0 ? n : RTO_DEFAULT_INR;
 }
 
-// Summary metrics across all conversations. The RTO figure is an estimate with a stated assumption.
+// One row per shipment AWB (the most recently updated conversation represents it).
+function uniqueShipments(all) {
+  const map = new Map();
+  const activity = c => {
+    const t = new Date(lastUpdatedAt(c) || c.startedAt || 0).getTime();
+    return Number.isFinite(t) ? t : 0;
+  };
+  all.forEach((c, i) => {
+    const key = c.awb ? `awb:${c.awb}` : `conv:${c.id ?? i}`;
+    const prev = map.get(key);
+    if (!prev || activity(c) >= activity(prev)) map.set(key, c);
+  });
+  return [...map.values()];
+}
+
+// Summary metrics across shipments (one per AWB). The RTO figure is an estimate with a stated assumption.
 export function aggregate(all = []) {
+  const shipments = uniqueShipments(all);
   const totals = emptyBucket();
   const byLanguage = {};
   const byReason = {};
   let contactedWithin30m = 0;
   let resolved = 0;
 
-  for (const c of all) {
+  for (const c of shipments) {
     const status = rescueStatus(c);
     count(totals, c, status);
     if (c.contactedWithin30m) contactedWithin30m += 1;
     if (c.outcome) resolved += 1;
 
-    const lang = c.lang || 'en';
+    const lang = conversationLanguage(c);
     byLanguage[lang] ??= emptyBucket();
     count(byLanguage[lang], c, status);
 
@@ -153,7 +172,7 @@ export function aggregate(all = []) {
   for (const b of Object.values(byLanguage)) finishBucket(b);
   for (const b of Object.values(byReason)) finishBucket(b);
 
-  const total = all.length;
+  const total = shipments.length;
   const perRto = rtoPerShipment();
   const rescued = totals.rescued;
   const estimatedRtoSaved = {
@@ -247,7 +266,7 @@ export function queryOps(all = [], filters) {
   let rows = all.filter(c => {
     if (f.q && !String(c.awb || '').toLowerCase().includes(f.q)) return false;
     if (f.status && rescueStatus(c) !== f.status) return false;
-    if (f.language && (c.lang || 'en') !== f.language) return false;
+    if (f.language && conversationLanguage(c) !== f.language) return false;
     if (f.reason && (c.reason || 'UNKNOWN') !== f.reason) return false;
     if (f.payment) {
       const pm = String(c.paymentMode || 'COD').toUpperCase();

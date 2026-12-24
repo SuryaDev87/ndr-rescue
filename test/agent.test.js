@@ -200,11 +200,14 @@ test('explicit date, slot change before confirm, no double write', async t => {
   assert.equal(fake.writes.length, 1);
   assert.equal(fake.writes[0].body.slot, 'evening');
   assert.equal(fake.writes[0].body.date, d);
-  assert.equal([...m1, ...m2].length, 1);
+  assert.equal([...m1, ...m2].filter(m => /Done\./.test(m.text)).length, 1);
 
-  // A later duplicate yes does nothing.
+  // A later message after the chat is closed gets a short reply and writes nothing.
+  const timelineBefore = JSON.stringify(cur.timeline);
   const m3 = await reply(cur, 'Yes, correct');
-  assert.equal(m3.length, 0);
+  assert.equal(m3.length, 1);
+  assert.match(m3[0].text, /already saved/i);
+  assert.equal(JSON.stringify(cur.timeline), timelineBefore);
   assert.equal(fake.writes.length, 1);
 });
 
@@ -321,9 +324,12 @@ test('STOP opts out once, stops all later messages, and persists', async t => {
   assert.equal(c.status, 'closed');
   assert.equal(c.lastAction, 'opt_out');
 
+  const timelineBefore = JSON.stringify(c.timeline);
   const after = await reply(c, 'hello');
-  assert.equal(after.length, 0);
+  assert.deepEqual(after, [], 'no message after STOP');
+  assert.equal(JSON.stringify(c.timeline), timelineBefore);
   assert.equal(fake.writes.length, 1);
+  assert.equal(c.status, 'closed');
 
   // A new parcel for the same customer must not be messaged.
   const awb2 = fake.addNdr({ reason_code: 'CUSTOMER_NOT_REACHABLE', preferred_language: 'en', phone });
