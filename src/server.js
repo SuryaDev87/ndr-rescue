@@ -213,11 +213,13 @@ const server = http.createServer(async (req, res) => {
       const all = await store.listConversations();
       const filters = parseOpsQuery(url.searchParams);
       const { chats, pagination } = queryOps(all, filters);
+      const pollingEnabled = process.env.POLL_ENABLED !== 'false';
       return send(200, {
         metrics: aggregate(all),
         chats: chats.map(serializeSummary),
         pagination,
         filters,
+        pollingEnabled,
       });
     }
 

@@ -42,6 +42,8 @@ const T = {
     reminder: 'Reminder: your parcel is still waiting. Please reply to choose a new delivery time, address, prepaid payment, or cancel.',
     error: 'I could not save that yet. Our team will check and contact you.',
     closed_reply: 'This chat is closed. Your request is already saved.',
+    not_allowed: 'I cannot offer that option for this order. I can arrange another delivery attempt or a return. What would you like?',
+    initial_generic: 'Hi, your parcel delivery failed. Please reply and I will help with this delivery. Reply STOP to opt out.',
   },
   hi: {
     initial_reattempt: 'नमस्ते, आपके पार्सल की डिलीवरी नहीं हो सकी। कृपया नया दिन और समय बताएं: सुबह, दोपहर या शाम। आज से 3 दिन तक, रविवार छोड़कर। बंद करने के लिए STOP लिखें।',
@@ -77,6 +79,8 @@ const T = {
     reminder: 'याद दिलाना: आपका पार्सल अभी इंतज़ार कर रहा है। कृपया नई डिलीवरी, पता, ऑनलाइन भुगतान या रद्द करने के लिए जवाब दें।',
     error: 'मैं इसे अभी सेव नहीं कर पाया। हमारी टीम जांच करके आपसे संपर्क करेगी।',
     closed_reply: 'यह चैट बंद है। आपका अनुरोध पहले ही सेव हो चुका है।',
+    not_allowed: 'इस ऑर्डर के लिए मैं यह विकल्प नहीं दे सकता। मैं फिर से डिलीवरी या वापसी की व्यवस्था कर सकता हूँ। आप क्या चाहेंगे?',
+    initial_generic: 'नमस्ते, आपके पार्सल की डिलीवरी नहीं हो सकी। कृपया जवाब दें, मैं इस डिलीवरी में मदद करूँगा। बंद करने के लिए STOP लिखें।',
   },
   hinglish: {
     initial_reattempt: 'Hi, aapke parcel ki delivery nahi ho payi. Naye delivery ke liye din aur slot batayein: subah, dopahar ya shaam. Aaj se 3 din tak, Sunday chhod kar. Band karne ke liye STOP likhein.',
@@ -112,6 +116,8 @@ const T = {
     reminder: 'Reminder: aapka parcel abhi wait kar raha hai. Kripya naya delivery time, address, online payment ya cancel ke liye reply karein.',
     error: 'Main ise abhi save nahi kar paya. Hamari team check karke aapse contact karegi.',
     closed_reply: 'Yeh chat band hai. Aapka request pehle hi save ho chuka hai.',
+    not_allowed: 'Is order ke liye main yeh option nahi de sakta. Main dobara delivery ya return arrange kar sakta hoon. Aap kya chahenge?',
+    initial_generic: 'Hi, aapke parcel ki delivery nahi ho payi. Kripya reply karein, main is delivery mein help karunga. Band karne ke liye STOP likhein.',
   },
   ta: {
     initial_reattempt: 'வணக்கம், உங்கள் பார்சல் டெலிவரி தோல்வியடைந்தது. புதிய டெலிவரிக்கு நாள் மற்றும் நேரம் சொல்லுங்கள்: காலை, மதியம் அல்லது மாலை. இன்று முதல் 3 நாட்கள் வரை, ஞாயிறு தவிர. விலக STOP எழுதுங்கள்.',
@@ -147,6 +153,8 @@ const T = {
     reminder: 'நினைவூட்டல்: உங்கள் பார்சல் இன்னும் காத்திருக்கிறது. புதிய டெலிவரி நேரம், முகவரி, ஆன்லைன் பணம் அல்லது ரத்து செய்ய பதிலளிக்கவும்.',
     error: 'அதை இப்போது சேமிக்க முடியவில்லை. எங்கள் டீம் பார்த்து உங்களை தொடர்பு கொள்ளும்.',
     closed_reply: 'இந்த அரட்டை மூடப்பட்டது. உங்கள் கோரிக்கை ஏற்கனவே சேமிக்கப்பட்டது.',
+    not_allowed: 'இந்த ஆர்டருக்கு அந்த விருப்பத்தை என்னால் வழங்க முடியாது. மீண்டும் டெலிவரி அல்லது திருப்பி அனுப்ப உதவ முடியும். உங்களுக்கு எது வேண்டும்?',
+    initial_generic: 'வணக்கம், உங்கள் பார்சல் டெலிவரி தோல்வியடைந்தது. பதிலளிக்கவும், நான் இந்த டெலிவரியில் உதவுவேன். விலக STOP எழுதுங்கள்.',
   },
 };
 

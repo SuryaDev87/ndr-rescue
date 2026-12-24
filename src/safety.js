@@ -77,7 +77,7 @@ export function isStop(t) {
   return STOP_RE.test(s);
 }
 
-const PROMISE_WORDS_RE = /(discount|refund|free delivery|free shipping|cashback|% ?off|percent off|छूट|डिस्काउंट|रिफंड|தள்ளுபடி|இலவச|பணத்தை\s+திருப்பி)/gi;
+const PROMISE_WORDS_RE = /(discount|refund|free delivery|free shipping|cashback|% ?off|percent off|(?:paisa|paise|paiso)\s+(?:wapas|wapis|vapas)|छूट|डिस्काउंट|रिफंड|मुफ़्त|मुफ्त|फ्री|पैसा\s+(?:वापस|वापिस)|पैसे\s+(?:वापस|वापिस)|தள்ளுபடி|இலவச|பணத்தை\s+திருப்பி|பணம்\s+திரும்ப)/gi;
 
 // A customer asks for a refund, discount or free delivery (negated mentions like "discount nahi chahiye" do not count).
 export const asksForPromise = t => {
@@ -97,11 +97,12 @@ export function hasPromise(t) {
   return new RegExp(
     [
       '%\\s*off|percent\\s+off|₹\\s*\\d+\\s*off',
-      '(?:we|i)\\s+(?:will|can|shall)\\s+(?:give|offer|provide|arrange)\\s+(?:you\\s+)?(?:a\\s+)?(?:refund|discount|cashback|free\\s+delivery)',
+      '(?:we|i)\\s+(?:will|can|shall)\\s+(?:give|offer|provide|arrange)\\s+(?:you\\s+)?(?:a\\s+)?(?:\\d+\\s*%?\\s*)?(?:refund|discount|cashback|free\\s+delivery)',
       '(?:refund|discount|cashback)\\s+(?:milega|denge|de\\s+denge|diya\\s+jayega|will\\s+be\\s+given)',
+      '(?:paisa|paise|paiso)\\s+(?:wapas|wapis|vapas)\\s+(?:milega|denge|de\\s+denge|karenge|kar\\s+denge)',
       '(?:free\\s+delivery|free\\s+shipping|delivery\\s+free)',
-      '(?:छूट|डिस्काउंट|रिफंड).{0,15}(?:देंगे|मिलेगा|करेंगे)',
-      '(?:தள்ளுபடி|இலவச).{0,15}(?:தருவோம்|கிடைக்கும்)',
+      '(?:छूट|डिस्काउंट|रिफंड|मुफ़्त|मुफ्त|फ्री).{0,20}(?:देंगे|मिलेगा|करेंगे|कर\\s+देंगे)',
+      '(?:தள்ளுபடி|இலவச|பணத்தை\\s+திருப்பி|பணம்\\s+திரும்ப).{0,20}(?:தருவோம்|கிடைக்கும்|தருகிறோம்)',
     ].join('|'), 'i',
   ).test(s);
 }

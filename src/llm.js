@@ -1,6 +1,7 @@
 // Gemini wrapper. The LLM only classifies and drafts. Code validates and writes.
 import { mask } from './safety.js';
 import { consumeLlmCall } from './limits.js';
+import { toneInstruction } from './brands.js';
 
 const DEFAULT_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
@@ -60,7 +61,7 @@ function extractJson(text) {
 }
 
 export async function classifyMessage({
-  text, lang, reason, today, allowed, pending, turn,
+  text, lang, reason, today, allowed, pending, turn, tone, allowedActions, languages,
 }, allowRetry = true) {
   if (!llmEnabled()) throw new Error('LLM not configured');
   // The daily cap covers every Gemini request, including a short Retry-After retry.
@@ -76,8 +77,13 @@ export async function classifyMessage({
 
   // Defensive mask: phone and email never reach the model. Address replies are routed away before this call.
   const safeText = mask(text);
+  const brandRules = [
+    tone ? `Brand tone: ${toneInstruction(tone)}` : '',
+    Array.isArray(allowedActions) && allowedActions.length ? `Allowed actions: ${allowedActions.join(', ')}.` : '',
+    Array.isArray(languages) && languages.length ? `Reply only in these languages: ${languages.join(', ')}.` : '',
+  ].filter(Boolean).join(' ');
   const payload = {
-    systemInstruction: { parts: [{ text: SYSTEM }] },
+    systemInstruction: { parts: [{ text: brandRules ? `${SYSTEM}\n${brandRules}` : SYSTEM }] },
     contents: [{
       role: 'user',
       parts: [{
@@ -91,6 +97,9 @@ export async function classifyMessage({
           pending_date: pending?.body?.date || null,
           pending_slot: pending?.body?.slot || null,
           turn: turn ?? 0,
+          brand_tone: tone || null,
+          allowed_actions: allowedActions || null,
+          allowed_languages: languages || null,
         }),
       }],
     }],
@@ -114,7 +123,7 @@ export async function classifyMessage({
     err.retryAfterMs = retryAfterMs(res.headers.get('retry-after'));
     if (allowRetry && res.status === 429 && err.retryAfterMs >= 0 && err.retryAfterMs <= 3000) {
       await new Promise(r => setTimeout(r, err.retryAfterMs));
-      return classifyMessage({ text, lang, reason, today, allowed, pending, turn }, false);
+      return classifyMessage({ text, lang, reason, today, allowed, pending, turn, tone, allowedActions, languages }, false);
     }
     throw err;
   }

@@ -9,6 +9,7 @@ import {
 } from './nlu.js';
 import { tpl, slotLabel } from './messages.js';
 import { classifyMessage, costInr, llmEnabled } from './llm.js';
+import { brandConfig, actionAllowed, normalizeLanguage, applyTone } from './brands.js';
 
 const timers = new Map();
 const locks = new Map();
@@ -41,7 +42,15 @@ export const log = (c, from, text) => {
   });
 };
 
-const say = (c, text) => (log(c, 'agent', text), [{ text }]);
+const cfgFor = c => brandConfig(c?.brand);
+const canDo = (c, action) => actionAllowed(cfgFor(c), action);
+const langFor = (c, lang) => normalizeLanguage(cfgFor(c), lang);
+
+const say = (c, text) => {
+  const out = applyTone(text, cfgFor(c).tone);
+  log(c, 'agent', out);
+  return [{ text: out }];
+};
 
 // A message can carry a delivery-time request together with another request.
 function reattemptIntentFrom(raw) {
@@ -206,6 +215,8 @@ export async function start(awb, key, opts = {}) {
     ndr = (r.data || [])[0] || null;
   }
   const now = Date.now();
+  const cfg = brandConfig(ndr?.brand);
+  const startLang = normalizeLanguage(cfg, ndrLang(ndr?.customer?.preferred_language));
   const attemptedMs = ndr?.attempted_at ? Date.parse(ndr.attempted_at) : NaN;
   const contactDueAt = Number.isFinite(attemptedMs) ? attemptedMs + 30 * 60 * 1000 : now + 30 * 60 * 1000;
   const c = {
@@ -225,9 +236,9 @@ export async function start(awb, key, opts = {}) {
     orderValue: Number.isFinite(Number(ndr?.order_value ?? ndr?.cod_amount ?? ndr?.collectable_amount))
       ? Number(ndr?.order_value ?? ndr?.cod_amount ?? ndr?.collectable_amount) : null,
     brand: ndr?.brand || null,
-    lang: ndrLang(ndr?.customer?.preferred_language),
+    lang: startLang,
     // Stable label for the console; lang still follows the customer's reply language.
-    initialLang: ndrLang(ndr?.customer?.preferred_language),
+    initialLang: startLang,
     timeline: [],
     startedAt: now,
     endedAt: null,
@@ -260,11 +271,13 @@ export async function start(awb, key, opts = {}) {
     return { conversation_id: c.id, messages: [] };
   }
 
+  const allowed = action => actionAllowed(cfg, action);
   let first;
-  if (c.reason === 'ADDRESS_ISSUE') first = tpl(c.lang, 'initial_address');
-  else if (c.reason === 'COD_NOT_READY') first = tpl(c.lang, 'initial_cod');
-  else if (c.reason === 'CUSTOMER_REFUSED') first = tpl(c.lang, 'initial_refused');
-  else first = tpl(c.lang, 'initial_reattempt');
+  if (c.reason === 'ADDRESS_ISSUE' && allowed('address')) first = tpl(c.lang, 'initial_address');
+  else if (c.reason === 'COD_NOT_READY' && allowed('prepaid')) first = tpl(c.lang, 'initial_cod');
+  else if (c.reason === 'CUSTOMER_REFUSED' && allowed('rto')) first = tpl(c.lang, 'initial_refused');
+  else if (allowed('reattempt')) first = tpl(c.lang, 'initial_reattempt');
+  else first = tpl(c.lang, 'initial_generic');
 
   const messages = say(c, first);
   c.contactedAt = Date.now();
@@ -294,7 +307,7 @@ export async function reply(c, text) {
 
     const bareStop = /^\s*(stop|unsubscribe)\s*$/i.test(raw.trim());
     const detected = bareStop ? null : detectLanguage(raw);
-    if (detected) cur.lang = detected;
+    if (detected) cur.lang = langFor(cur, detected);
 
     const isAddressMsg = looksLikeAddress(raw) ||
       ((cur.pending?.kind === 'address' || cur.draft?.kind === 'address') && /\d{4,7}/.test(raw));
@@ -315,7 +328,8 @@ export async function reply(c, text) {
       cur.pending = null;
       cur.status = 'human';
       cur.lastAction = 'write_failed';
-      log(cur, 'error', 'failed: ' + (e?.message || 'unknown'));
+      log(cur, 'error', 'TMS write failed: ' + (e?.message || 'unknown'));
+      pushEvent(cur, 'system', 'TMS write failed. Chat handed to operations.', 'write_failed');
       await store.saveConversation(cur);
       return say(cur, tpl(cur.lang, 'error'));
     } finally {
@@ -364,10 +378,19 @@ async function processMessage(cur, raw) {
     return say(cur, tpl(cur.lang, 'no_promise'));
   }
   if (hasRefusal(raw)) {
+    if (!canDo(cur, 'rto')) {
+      cur.pending = null; cur.draft = null; cur.failedTries = 0;
+      return say(cur, tpl(cur.lang, 'not_allowed'));
+    }
     return await askConfirm(cur, { kind: 'rto', body: { reason: 'customer refused' } }, tpl(cur.lang, 'confirm_rto'));
   }
   if (hasPrepaid(raw)) {
     const re = reattemptIntentFrom(raw);
+    if (!canDo(cur, 'prepaid')) {
+      cur.pending = null; cur.failedTries = 0;
+      if (re) return await handleReattempt(cur, { slot: re.slot, dateInfo: re.dateInfo });
+      return say(cur, tpl(cur.lang, 'not_allowed'));
+    }
     const msgs = await askConfirm(cur, { kind: 'prepaid', body: { mode: 'prepaid' } }, tpl(cur.lang, 'confirm_prepaid'));
     if (re) {
       cur.queue = [...(cur.queue || []), { kind: 'reattempt', info: re }];
@@ -428,6 +451,8 @@ async function askAgain(cur, text) {
 }
 
 async function writeTms(cur, action, body) {
+  const configAction = action === 'payment-mode' ? 'prepaid' : action;
+  if (!canDo(cur, configAction)) throw new Error('action is not allowed for this brand');
   const r = await tms(cur.key, `/v1/shipments/${encodeURIComponent(cur.awb)}/${action}`, {
     body,
     idem: idemKey(cur.awb, action, body),
@@ -505,6 +530,11 @@ async function finishAction(cur, msgs, outcome, lastAction) {
 async function confirmPending(cur) {
   const p = cur.pending;
   if (!p) return await askAgain(cur, tpl(cur.lang, 'ask_again'));
+  const action = p.kind === 'reattempt' ? 'reattempt' : p.kind;
+  if (!canDo(cur, action)) {
+    cur.pending = null; cur.draft = null; cur.failedTries = 0;
+    return say(cur, tpl(cur.lang, 'not_allowed'));
+  }
   cur.pending = null;
 
   if (p.kind === 'reattempt') {
@@ -541,6 +571,10 @@ async function confirmPending(cur) {
 }
 
 async function handleReattempt(cur, { slot, dateInfo }) {
+  if (!canDo(cur, 'reattempt')) {
+    cur.pending = null; cur.draft = null; cur.failedTries = 0;
+    return say(cur, tpl(cur.lang, 'not_allowed'));
+  }
   if (Array.isArray(cur.queue)) cur.queue = cur.queue.filter(q => q.kind !== 'reattempt');
   let base = {};
   if (cur.pending?.kind === 'reattempt') base = { ...cur.pending.body };
@@ -582,6 +616,10 @@ async function handleReattempt(cur, { slot, dateInfo }) {
 }
 
 async function handleAddress(cur, text) {
+  if (!canDo(cur, 'address')) {
+    cur.pending = null; cur.draft = null; cur.failedTries = 0;
+    return say(cur, tpl(cur.lang, 'not_allowed'));
+  }
   if (Array.isArray(cur.queue)) cur.queue = cur.queue.filter(q => q.kind !== 'address');
   const pendingBody = cur.pending?.kind === 'address' ? cur.pending.body : null;
   const draftBody = cur.draft?.kind === 'address' ? cur.draft.body : null;
@@ -673,6 +711,9 @@ async function callLLM(cur, raw) {
       allowed: allowedDates(),
       pending: cur.pending || cur.draft || null,
       turn: cur.timeline.length,
+      tone: cfgFor(cur).tone,
+      allowedActions: cfgFor(cur).allowedActions,
+      languages: cfgFor(cur).languages,
     });
     cur.tokens = {
       input: (cur.tokens?.input || 0) + (res.usage?.input || 0),
@@ -690,7 +731,7 @@ async function callLLM(cur, raw) {
 }
 
 async function applyLLM(cur, res, raw) {
-  if (res.language && !detectLanguage(raw)) cur.lang = res.language;
+  if (res.language && !detectLanguage(raw)) cur.lang = langFor(cur, res.language);
   const safeDraft = res.reply && isSafeLLMDraft(res.reply) ? res.reply : null;
 
   if (res.intent === 'opt_out') return await doOptOut(cur);
@@ -721,17 +762,21 @@ async function applyLLM(cur, res, raw) {
     return say(cur, safeDraft || tpl(cur.lang, 'redirect'));
   }
   if (res.intent === 'rto') {
+    if (!canDo(cur, 'rto')) return say(cur, tpl(cur.lang, 'not_allowed'));
     return await askConfirm(cur, { kind: 'rto', body: { reason: 'customer refused' } }, tpl(cur.lang, 'confirm_rto'));
   }
   if (res.intent === 'prepaid') {
+    if (!canDo(cur, 'prepaid')) return say(cur, tpl(cur.lang, 'not_allowed'));
     return await askConfirm(cur, { kind: 'prepaid', body: { mode: 'prepaid' } }, tpl(cur.lang, 'confirm_prepaid'));
   }
   if (res.intent === 'address') {
+    if (!canDo(cur, 'address')) return say(cur, tpl(cur.lang, 'not_allowed'));
     cur.pending = null; cur.failedTries = 0; cur.lastAction = 'address';
     await store.saveConversation(cur);
     return say(cur, tpl(cur.lang, 'ask_address_full'));
   }
   if (res.intent === 'reattempt') {
+    if (!canDo(cur, 'reattempt')) return say(cur, tpl(cur.lang, 'not_allowed'));
     let dateInfo = { found: false };
     if (res.date) dateInfo = { found: true, date: res.date, ...validateDate(res.date) };
     else if (res.dayOffset != null) {

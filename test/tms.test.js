@@ -125,6 +125,111 @@ test('lost write response that did not land still fails', async () => {
   });
 });
 
+test('500s retry with the same key and apply the write once', async () => {
+  let posts = 0;
+  const keys = [];
+  const applied = new Map();
+  await withServer(async (req, res) => {
+    posts += 1;
+    const key = req.headers['idempotency-key'];
+    keys.push(key);
+    const body = JSON.parse((await readBody(req)) || '{}');
+    if (!applied.has(key)) {
+      applied.set(key, { awb: 'AWB1', status: 'REATTEMPT_SCHEDULED', next_attempt: body });
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      return res.end('{"error":{"message":"temporary"}}');
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(applied.get(key)));
+  }, async () => {
+    const r = await tms('key-500', '/v1/shipments/AWB1/reattempt',
+      { body: { date: '2026-12-22', slot: 'evening' }, idem: 'idem-500', backoffMs: 1 });
+    assert.equal(r.status, 'REATTEMPT_SCHEDULED');
+  });
+  assert.equal(posts, 2);
+  assert.deepEqual(keys, ['idem-500', 'idem-500']);
+  assert.equal(applied.size, 1, 'only one reschedule applied');
+});
+
+test('429 on a write retries after Retry-After and applies the write once', async () => {
+  let posts = 0;
+  const keys = [];
+  const applied = new Map();
+  await withServer(async (req, res) => {
+    posts += 1;
+    const key = req.headers['idempotency-key'];
+    keys.push(key);
+    if (posts === 1) {
+      await readBody(req);
+      res.writeHead(429, { 'Retry-After': '0', 'Content-Type': 'application/json' });
+      return res.end('{"error":{"code":"RATE_LIMITED"}}');
+    }
+    const body = JSON.parse((await readBody(req)) || '{}');
+    if (!applied.has(key)) applied.set(key, { awb: 'AWB1', status: 'REATTEMPT_SCHEDULED', next_attempt: body });
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(applied.get(key)));
+  }, async () => {
+    const r = await tms('key-429-write', '/v1/shipments/AWB1/reattempt',
+      { body: { date: '2026-12-22', slot: 'evening' }, idem: 'idem-429', backoffMs: 1 });
+    assert.equal(r.status, 'REATTEMPT_SCHEDULED');
+  });
+  assert.equal(posts, 2);
+  assert.deepEqual(keys, ['idem-429', 'idem-429']);
+  assert.equal(applied.size, 1, 'only one reschedule applied');
+});
+
+test('timeout on a write retries the same key and applies the write once', async () => {
+  let posts = 0;
+  const keys = [];
+  const applied = new Map();
+  await withServer(async (req, res) => {
+    posts += 1;
+    const key = req.headers['idempotency-key'];
+    keys.push(key);
+    const body = JSON.parse((await readBody(req)) || '{}');
+    if (!applied.has(key)) applied.set(key, { awb: 'AWB1', status: 'REATTEMPT_SCHEDULED', next_attempt: body });
+    const out = JSON.stringify(applied.get(key));
+    if (posts === 1) {
+      setTimeout(() => {
+        try { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(out); } catch {}
+      }, 150);
+      return; // the client times out before this reply
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(out);
+  }, async () => {
+    const r = await tms('key-timeout', '/v1/shipments/AWB1/reattempt',
+      { body: { date: '2026-12-22', slot: 'evening' }, idem: 'idem-timeout', tries: 3, timeoutMs: 40, backoffMs: 1 });
+    assert.equal(r.status, 'REATTEMPT_SCHEDULED');
+  });
+  assert.equal(posts, 2);
+  assert.deepEqual(keys, ['idem-timeout', 'idem-timeout']);
+  assert.equal(applied.size, 1, 'only one reschedule applied');
+});
+
+test('lost response on an applied write retries the same key and applies the write once', async () => {
+  let posts = 0;
+  const keys = [];
+  const applied = new Map();
+  await withServer(async (req, res) => {
+    posts += 1;
+    const key = req.headers['idempotency-key'];
+    keys.push(key);
+    const body = JSON.parse((await readBody(req)) || '{}');
+    if (!applied.has(key)) applied.set(key, { awb: 'AWB1', status: 'REATTEMPT_SCHEDULED', next_attempt: body });
+    if (posts === 1) return req.socket.destroy(); // write applied, reply lost
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(applied.get(key)));
+  }, async () => {
+    const r = await tms('key-lost-retry', '/v1/shipments/AWB1/reattempt',
+      { body: { date: '2026-12-22', slot: 'evening' }, idem: 'idem-lost-retry', tries: 2, backoffMs: 1 });
+    assert.equal(r.status, 'REATTEMPT_SCHEDULED');
+  });
+  assert.equal(posts, 2);
+  assert.deepEqual(keys, ['idem-lost-retry', 'idem-lost-retry']);
+  assert.equal(applied.size, 1, 'only one reschedule applied');
+});
+
 test('allNdr paginates with next_page and data', async () => {
   const pages = [];
   await withServer((req, res) => {

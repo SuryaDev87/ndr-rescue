@@ -1,0 +1,22 @@
+{
+  "default": {
+    "tone": "friendly",
+    "allowedActions": ["reattempt", "address", "prepaid", "rto", "opt_out"],
+    "languages": ["en", "hi", "hinglish", "ta"]
+  },
+  "boAt": {
+    "tone": "concise",
+    "allowedActions": ["reattempt", "address", "rto", "opt_out"],
+    "languages": ["en", "hi", "hinglish"]
+  },
+  "Wakefit": {
+    "tone": "formal",
+    "allowedActions": ["reattempt", "address", "prepaid", "rto", "opt_out"],
+    "languages": ["en", "hi", "hinglish", "ta"]
+  },
+  "Plum": {
+    "tone": "warm",
+    "allowedActions": ["reattempt", "address", "prepaid", "rto", "opt_out"],
+    "languages": ["en", "hi", "hinglish", "ta"]
+  }
+}

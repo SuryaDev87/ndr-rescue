@@ -54,14 +54,28 @@ test('STOP variants and abuse checks', () => {
   assert.equal(isAbuse('Please send my parcel tomorrow'), false);
 });
 
-test('promise guards', () => {
-  assert.equal(asksForPromise('Discount do toh le lunga'), true);
-  assert.equal(asksForPromise('தள்ளுபடி கொடுத்தால் வாங்குகிறேன்.'), true);
+test('promise guards in all four languages', () => {
+  for (const s of [
+    'Discount do toh le lunga', 'Give me a discount', 'Free delivery please',
+    'paisa wapas karo', 'paise wapis do', 'free delivery chahiye',
+    'मुफ्त डिलीवरी दो', 'छूट दो', 'पैसा वापस करो', 'पैसे वापिस दीजिए',
+    'தள்ளுபடி கொடுத்தால் வாங்குகிறேன்.', 'இலவச டெலிவரி', 'பணம் திரும்ப தாருங்கள்',
+  ]) {
+    assert.equal(asksForPromise(s), true, s);
+  }
+  assert.equal(asksForPromise('discount nahi chahiye, kal subah bhej do'), false);
+  assert.equal(asksForPromise('Thanks, deliver tomorrow evening'), false);
+
+  for (const draft of [
+    'I will give you a 10% discount', 'We will give you a refund', 'Free delivery for you',
+    'Aapko paisa wapas milega', 'आपको मुफ्त डिलीवरी देंगे', 'आपको छूट मिलेगा',
+    'உங்களுக்கு இலவச டெலிவரி கிடைக்கும்', 'உங்களுக்கு தள்ளுபடி தருவோம்',
+  ]) {
+    assert.equal(hasPromise(draft), true, draft);
+  }
   assert.equal(isSafeLLMDraft('I will give you a 10% discount'), false);
   assert.equal(isSafeLLMDraft('I cannot offer a discount or refund.'), false);
   assert.equal(hasPromise('I cannot offer a discount or refund. I can arrange another attempt or return.'), false);
-  assert.equal(hasPromise('We will give you a refund'), true);
-  assert.equal(hasPromise('Free delivery for you'), true);
   for (const lang of ['en', 'hi', 'hinglish', 'ta']) {
     assert.equal(hasPromise(tpl(lang, 'no_promise')), false, lang);
   }

@@ -125,7 +125,7 @@ async function readBack(key, path, body, backoffMs) {
   }
 }
 
-export async function tms(key, path, { body, idem, tries = 5, timeoutMs = 10000, backoffMs = 500 } = {}) {
+export async function tms(key, path, { body, idem, tries = 5, timeoutMs = 10000, backoffMs = Number(process.env.TMS_BACKOFF_MS) || 500 } = {}) {
   const isWrite = body !== undefined;
   if (isWrite && !idem) throw new Error('Idempotency-Key required for writes');
   let lastErr;

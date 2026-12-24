@@ -5,6 +5,7 @@ import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { startFakeTms } from '../scripts/fake-tms.mjs';
 import { consumeLlmCall, resetLimits } from '../src/limits.js';
+import { brandConfig, actionAllowed, normalizeLanguage, applyTone } from '../src/brands.js';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -126,6 +127,7 @@ test('customer chat reuses the open conversation, eval stays fresh and metrics c
   assert.equal(ops.chats.length, 3, 'console still lists each conversation');
   assert.equal(ops.metrics.totalNdrs, 1, 'metrics count the shipment once');
   assert.equal(ops.metrics.contacted, 1);
+  assert.equal(ops.pollingEnabled, false, 'console can tell when polling is off');
 });
 
 test('console language label stays stable while reply language follows the customer', async t => {
@@ -250,6 +252,135 @@ test('message after a closed chat gets a brief reply and writes nothing', async 
 
   const detail = await (await opsGet(base, `/api/ops/conversations/${id}`)).json();
   assert.ok(!detail.timeline.some(e => e.text === 'please change it'));
+});
+
+test('brand config enforces allowed actions, languages and tone; unknown brands keep defaults', async t => {
+  const def = brandConfig('Unknown Brand');
+  assert.deepEqual([...def.allowedActions].sort(), ['address', 'opt_out', 'prepaid', 'reattempt', 'rto']);
+  assert.deepEqual([...def.languages].sort(), ['en', 'hi', 'hinglish', 'ta']);
+  assert.equal(actionAllowed(def, 'prepaid'), true);
+  const boat = brandConfig('boAt');
+  assert.equal(actionAllowed(boat, 'prepaid'), false);
+  assert.equal(actionAllowed(boat, 'opt_out'), true, 'STOP is always allowed');
+  assert.deepEqual([...boat.languages].sort(), ['en', 'hi', 'hinglish']);
+  assert.equal(normalizeLanguage(boat, 'ta'), 'en');
+  assert.equal(applyTone('Hi, test', 'formal'), 'Hello, test');
+
+  const { base, fake } = await startServer(t);
+  const awb = fake.addNdr({
+    awb: 'DLVBRAND0001', brand: 'boAt', reason_code: 'COD_NOT_READY', preferred_language: 'ta',
+  });
+  const chat = await (await jsonPost(`${base}/api/chat/start`, { awb })).json();
+  const id = chat.conversation_id;
+  assert.match(chat.messages[0].text, /new day and time slot/i);
+  assert.ok(!/pay online|prepaid/i.test(chat.messages[0].text), 'prepaid is not offered');
+
+  let res = await jsonPost(`${base}/api/chat/conversations/${id}/messages`, { text: 'Can I pay online instead?' });
+  let data = await res.json();
+  assert.match(data.messages[0].text, /cannot offer that option/i);
+  assert.ok(!/pay online|prepaid/i.test(data.messages[0].text));
+  let detail = await (await opsGet(base, `/api/ops/conversations/${id}`)).json();
+  assert.equal(detail.pendingKind, null);
+  assert.equal(detail.language, 'en');
+
+  res = await jsonPost(`${base}/api/chat/conversations/${id}/messages`, { text: 'tomorrow morning' });
+  data = await res.json();
+  assert.match(data.messages[0].text, /confirm/i);
+  res = await jsonPost(`${base}/api/chat/conversations/${id}/messages`, { text: 'yes' });
+  data = await res.json();
+  assert.equal(data.status, 'closed');
+  assert.equal(fake.writes.length, 1);
+  assert.equal(fake.writes[0].action, 'reattempt');
+
+  // A language that is not allowed for the brand falls back to an allowed one.
+  const awb2 = fake.addNdr({
+    awb: 'DLVBRAND0002', brand: 'boAt', reason_code: 'CUSTOMER_NOT_REACHABLE', preferred_language: 'ta',
+  });
+  const chat2 = await (await jsonPost(`${base}/api/chat/start`, { awb: awb2 })).json();
+  assert.ok(!chat2.messages[0].text.includes('நாளை'));
+  const msg2 = await (await jsonPost(`${base}/api/chat/conversations/${chat2.conversation_id}/messages`, { text: 'நாளை மாலை' })).json();
+  assert.match(msg2.messages[0].text, /confirm/i);
+  assert.ok(!msg2.messages[0].text.includes('நாளை'));
+
+  // Formal brand tone changes the greeting.
+  const awb3 = fake.addNdr({
+    awb: 'DLVBRAND0003', brand: 'Wakefit', reason_code: 'COD_NOT_READY', preferred_language: 'en',
+  });
+  const chat3 = await (await jsonPost(`${base}/api/chat/start`, { awb: awb3 })).json();
+  assert.match(chat3.messages[0].text, /^Hello,/);
+});
+
+test('PII typed into chat stays masked in chat, ops API and logs', async t => {
+  const { base, fake, logs } = await startServer(t);
+  const awb = fake.addNdr({
+    awb: 'DLVPII00001', preferred_language: 'en',
+    name: 'Meera Nair', phone: '9123456789',
+  });
+  const chat = await (await jsonPost(`${base}/api/chat/start`, { awb })).json();
+  const id = chat.conversation_id;
+
+  await jsonPost(`${base}/api/chat/conversations/${id}/messages`, {
+    text: 'My name is Meera Nair and my phone is 9123456789',
+  });
+  await jsonPost(`${base}/api/chat/conversations/${id}/messages`, {
+    text: 'Flat 9, Lake View Apartments, near temple, pincode 560001',
+  });
+
+  const chatView = await (await fetch(`${base}/api/chat/conversations/${id}`)).json();
+  const detail = await (await opsGet(base, `/api/ops/conversations/${id}`)).json();
+  const list = await (await opsGet(base, '/api/ops')).json();
+  const all = JSON.stringify({ chatView, detail, list });
+  for (const raw of ['Meera Nair', '9123456789', 'Flat 9', 'Lake View Apartments', '560001']) {
+    assert.ok(!all.includes(raw), `must not expose ${raw}`);
+  }
+  assert.ok(chatView.messages.some(m => m.text.includes('[NAME]')));
+  assert.ok(chatView.messages.some(m => m.text.includes('[PHONE]')));
+  assert.ok(chatView.messages.some(m => m.text.includes('[ADDRESS]')));
+  assert.ok(detail.timeline.some(e => e.type === 'customer_message' && e.text.includes('[PHONE]')));
+  assert.ok(!logs().includes('Meera Nair'));
+  assert.ok(!logs().includes('9123456789'));
+});
+
+test('TMS staying down hands over to ops with clear timeline and no false done message', async t => {
+  const awb = 'DLVDOWN0001';
+  const ndr = {
+    awb, reason_code: 'CUSTOMER_NOT_REACHABLE',
+    customer: { name: 'Test User', phone: '9000012345', preferred_language: 'en' },
+    address: { line1: '1 Test Road', city: 'Mumbai', pincode: '400013' },
+    payment_mode: 'COD', cod_amount: 499, status: 'open',
+  };
+  const down = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    if (req.method === 'GET' && u.pathname === '/v1/ndr') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ data: [ndr] }));
+    }
+    res.writeHead(503, { 'Content-Type': 'application/json' });
+    res.end('{"error":{"message":"down"}}');
+  });
+  await new Promise(r => down.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise(r => down.close(r)));
+  const { base } = await startServer(t, {
+    TMS_URL: `http://127.0.0.1:${down.address().port}`,
+    TMS_BACKOFF_MS: '1',
+  });
+
+  const chat = await (await jsonPost(`${base}/api/chat/start`, { awb })).json();
+  const id = chat.conversation_id;
+  await jsonPost(`${base}/api/chat/conversations/${id}/messages`, { text: 'tomorrow morning' });
+  const res = await jsonPost(`${base}/api/chat/conversations/${id}/messages`, { text: 'yes' });
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.status, 'human');
+  assert.equal(data.messages.length, 1);
+  assert.match(data.messages[0].text, /could not save|team/i);
+  assert.ok(!/\bDone\./i.test(data.messages[0].text), 'no false done message');
+
+  const detail = await (await opsGet(base, `/api/ops/conversations/${id}`)).json();
+  assert.equal(detail.rescueStatus, 'escalated');
+  assert.equal(detail.lastAction, 'write_failed');
+  assert.ok(detail.timeline.some(e => e.type === 'error' && /TMS write failed/i.test(e.text)));
+  assert.ok(detail.timeline.some(e => e.type === 'write_failed' && /handed to operations/i.test(e.text)));
 });
 
 test('customer who opted out with STOP gets no reply on chat or eval', async t => {
