@@ -162,6 +162,35 @@ const T = {
   },
 };
 
+// Allowlist categories for every outbound agent message.
+// - success: only allowed immediately after a matching TMS write succeeded.
+// - confirm: confirmation request for a pending action.
+// - opening: first message before any customer reply.
+// - question: questions and clarifications that ask what the customer wants.
+// - system: code-owned state replies (opt-out, error, closed, handover, reminder).
+export const TEMPLATE_KINDS = {
+  success: ['success_reattempt', 'success_address', 'success_prepaid', 'success_prepaid_nolink', 'success_rto'],
+  confirm: ['confirm_reattempt', 'confirm_address', 'confirm_prepaid', 'confirm_rto'],
+  opening: ['initial_reattempt', 'initial_address', 'initial_cod', 'initial_refused', 'initial_generic'],
+  question: [
+    'no_promise', 'redirect', 'ask_again', 'ask_change', 'invalid_date_sunday', 'invalid_date_range',
+    'ask_date', 'ask_slot', 'ask_address_full', 'ask_house', 'ask_landmark', 'ask_pincode',
+    'ask_city', 'bad_pincode', 'unserviceable', 'not_allowed',
+  ],
+  system: ['opt_out', 'abuse', 'handover', 'reminder', 'error', 'closed_reply'],
+};
+
+export function templateKind(key) {
+  for (const [kind, keys] of Object.entries(TEMPLATE_KINDS)) {
+    if (keys.includes(key)) return kind;
+  }
+  return null;
+}
+
+export function isKnownTemplate(lang, key) {
+  return typeof (T[lang] || T.en)?.[key] === 'string' && typeof T.en?.[key] === 'string';
+}
+
 export function tpl(lang, key, vars = {}) {
   const table = T[lang] || T.en;
   let text = table[key] ?? T.en[key] ?? key;

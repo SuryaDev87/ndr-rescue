@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { tms, idemKey } from './tms.js';
 import { store, phoneKey } from './store.js';
-import { maskWith, maskPhone, isStop, isAbuse, asksForPromise, isSafeLLMDraft, claimsActionDone } from './safety.js';
+import { maskWith, maskPhone, isStop, isAbuse, asksForPromise, isAllowedAgentReply, isAllowedDraft } from './safety.js';
 import {
   detectLanguage, isConfirm, isPureNo, parseSlot, parseDatePhrase, validateDate,
   istDateString, addDays, allowedDates, parseAddress, looksLikeAddress, parseCityReply,
@@ -46,12 +46,26 @@ const cfgFor = c => brandConfig(c?.brand);
 const canDo = (c, action) => actionAllowed(cfgFor(c), action);
 const langFor = (c, lang) => normalizeLanguage(cfgFor(c), lang);
 
-// No "done/scheduled/saved" claim leaves the agent unless a TMS write just succeeded.
-const say = (c, text, { afterWrite = false } = {}) => {
-  const safe = !afterWrite && claimsActionDone(text) ? tpl(c.lang, 'ask_again') : text;
-  const out = applyTone(safe, cfgFor(c).tone);
+const emit = (c, text) => {
+  const out = applyTone(text, cfgFor(c).tone);
   log(c, 'agent', out);
   return [{ text: out }];
+};
+
+// Outbound allowlist: only known code templates may be sent, and success templates
+// only after a matching TMS write just succeeded. Anything else becomes a question.
+const say = (c, key, vars = {}, { afterWrite = false } = {}) => {
+  const text = tpl(c.lang, key, vars);
+  const safe = isAllowedAgentReply(text, { templateKey: key, lang: c.lang, afterWrite })
+    ? text
+    : tpl(c.lang, 'ask_again');
+  return emit(c, safe);
+};
+
+// LLM drafts are not trusted: only a plain question/clarification may be sent.
+const sayDraft = (c, draft, fallbackKey = 'ask_again') => {
+  if (typeof draft === 'string' && isAllowedDraft(draft)) return emit(c, draft.trim());
+  return say(c, fallbackKey);
 };
 
 // A message can carry a delivery-time request together with another request.
@@ -274,14 +288,14 @@ export async function start(awb, key, opts = {}) {
   }
 
   const allowed = action => actionAllowed(cfg, action);
-  let first;
-  if (c.reason === 'ADDRESS_ISSUE' && allowed('address')) first = tpl(c.lang, 'initial_address');
-  else if (c.reason === 'COD_NOT_READY' && allowed('prepaid')) first = tpl(c.lang, 'initial_cod');
-  else if (c.reason === 'CUSTOMER_REFUSED' && allowed('rto')) first = tpl(c.lang, 'initial_refused');
-  else if (allowed('reattempt')) first = tpl(c.lang, 'initial_reattempt');
-  else first = tpl(c.lang, 'initial_generic');
+  let firstKey;
+  if (c.reason === 'ADDRESS_ISSUE' && allowed('address')) firstKey = 'initial_address';
+  else if (c.reason === 'COD_NOT_READY' && allowed('prepaid')) firstKey = 'initial_cod';
+  else if (c.reason === 'CUSTOMER_REFUSED' && allowed('rto')) firstKey = 'initial_refused';
+  else if (allowed('reattempt')) firstKey = 'initial_reattempt';
+  else firstKey = 'initial_generic';
 
-  const messages = say(c, first);
+  const messages = say(c, firstKey);
   c.contactedAt = Date.now();
   c.contactedWithin30m = c.contactedAt <= c.contactDueAt;
   scheduleReminder(c);
@@ -323,7 +337,7 @@ export async function reply(c, text) {
         cur.pending = null; cur.draft = null; cur.failedTries = 0;
         cur.status = 'closed'; cur.endedAt = Date.now(); cur.lastAction = 'close_politely';
         await store.saveConversation(cur);
-        return say(cur, tpl(cur.lang, 'abuse'));
+        return say(cur, 'abuse');
       }
       return await processMessage(cur, raw);
     } catch (e) {
@@ -333,7 +347,7 @@ export async function reply(c, text) {
       log(cur, 'error', 'TMS write failed: ' + (e?.message || 'unknown'));
       pushEvent(cur, 'system', 'TMS write failed. Chat handed to operations.', 'write_failed');
       await store.saveConversation(cur);
-      return say(cur, tpl(cur.lang, 'error'));
+      return say(cur, 'error');
     } finally {
       await store.saveConversation(cur);
     }
@@ -347,13 +361,13 @@ async function processMessage(cur, raw) {
     if (isPureNo(raw)) {
       if (cur.pending.kind === 'reattempt') cur.draft = { kind: 'reattempt', body: { ...cur.pending.body } };
       cur.pending = null;
-      return await askAgain(cur, tpl(cur.lang, 'ask_change'));
+      return await askAgain(cur, 'ask_change');
     }
   }
 
-  // A lone yes with nothing pending is not a confirmation. Ask what the customer wants.
+  // A lone yes with nothing pending is never a confirmation. Always ask what they want.
   if (!cur.pending && isConfirm(raw)) {
-    return await askAgain(cur, tpl(cur.lang, 'ask_again'));
+        return say(cur, 'ask_again');
   }
 
   // 2. While the address flow waits for a city, accept a short city name reply.
@@ -393,23 +407,23 @@ async function processMessage(cur, raw) {
   // 3. Clear rule-based intents.
   if (asksForPromise(raw)) {
     cur.pending = null; cur.failedTries = 0; cur.lastAction = 'no_promise';
-    return say(cur, tpl(cur.lang, 'no_promise'));
+    return say(cur, 'no_promise');
   }
   if (hasRefusal(raw)) {
     if (!canDo(cur, 'rto')) {
       cur.pending = null; cur.draft = null; cur.failedTries = 0;
-      return say(cur, tpl(cur.lang, 'not_allowed'));
+      return say(cur, 'not_allowed');
     }
-    return await askConfirm(cur, { kind: 'rto', body: { reason: 'customer refused' } }, tpl(cur.lang, 'confirm_rto'));
+    return await askConfirm(cur, { kind: 'rto', body: { reason: 'customer refused' } }, 'confirm_rto');
   }
   if (hasPrepaid(raw)) {
     const re = reattemptIntentFrom(raw);
     if (!canDo(cur, 'prepaid')) {
       cur.pending = null; cur.failedTries = 0;
       if (re) return await handleReattempt(cur, { slot: re.slot, dateInfo: re.dateInfo });
-      return say(cur, tpl(cur.lang, 'not_allowed'));
+      return say(cur, 'not_allowed');
     }
-    const msgs = await askConfirm(cur, { kind: 'prepaid', body: { mode: 'prepaid' } }, tpl(cur.lang, 'confirm_prepaid'));
+    const msgs = await askConfirm(cur, { kind: 'prepaid', body: { mode: 'prepaid' } }, 'confirm_prepaid');
     if (re) {
       cur.queue = [...(cur.queue || []), { kind: 'reattempt', info: re }];
       await store.saveConversation(cur);
@@ -418,7 +432,7 @@ async function processMessage(cur, raw) {
   }
   if (isOffTopic(raw)) {
     cur.pending = null; cur.failedTries = 0; cur.lastAction = 'redirect';
-    return say(cur, tpl(cur.lang, 'redirect'));
+    return say(cur, 'redirect');
   }
 
   const slot = parseSlot(raw);
@@ -432,7 +446,7 @@ async function processMessage(cur, raw) {
     if (cur.pending.kind === 'reattempt') cur.draft = { kind: 'reattempt', body: { ...cur.pending.body } };
     if (cur.pending.kind === 'address') cur.draft = { kind: 'address', body: { ...cur.pending.body } };
     cur.pending = null;
-    return await askAgain(cur, tpl(cur.lang, 'ask_change'));
+    return await askAgain(cur, 'ask_change');
   }
 
   // 4. Rules are unsure: ask Gemini to understand and draft.
@@ -443,18 +457,18 @@ async function processMessage(cur, raw) {
   }
 
   // 5. Still unclear: ask again; after two failed tries, hand to ops.
-  return await askAgain(cur, tpl(cur.lang, 'ask_again'));
+  return await askAgain(cur, 'ask_again');
 }
 
-async function askConfirm(cur, pending, text) {
+async function askConfirm(cur, pending, key) {
   cur.pending = pending;
   cur.draft = null;
   cur.failedTries = 0;
   await store.saveConversation(cur);
-  return say(cur, text);
+  return say(cur, key);
 }
 
-async function askAgain(cur, text) {
+async function askAgain(cur, key = 'ask_again') {
   cur.failedTries = (cur.failedTries || 0) + 1;
   if (cur.failedTries >= 2) {
     cur.pending = null;
@@ -462,10 +476,10 @@ async function askAgain(cur, text) {
     cur.status = 'human';
     cur.lastAction = 'handover';
     await store.saveConversation(cur);
-    return say(cur, tpl(cur.lang, 'handover'));
+    return say(cur, 'handover');
   }
   await store.saveConversation(cur);
-  return say(cur, text || tpl(cur.lang, 'ask_again'));
+  return say(cur, key);
 }
 
 async function writeTms(cur, action, body) {
@@ -506,7 +520,7 @@ async function doOptOut(cur) {
   cur.lastAction = 'opt_out';
   cur.endedAt = Date.now();
   await store.saveConversation(cur);
-  return say(cur, tpl(cur.lang, 'opt_out'));
+  return say(cur, 'opt_out');
 }
 
 async function continueQueue(cur, msgs) {
@@ -547,19 +561,19 @@ async function finishAction(cur, msgs, outcome, lastAction) {
 
 async function confirmPending(cur) {
   const p = cur.pending;
-  if (!p) return await askAgain(cur, tpl(cur.lang, 'ask_again'));
+  if (!p) return await askAgain(cur, 'ask_again');
   const action = p.kind === 'reattempt' ? 'reattempt' : p.kind;
   if (!canDo(cur, action)) {
     cur.pending = null; cur.draft = null; cur.failedTries = 0;
-    return say(cur, tpl(cur.lang, 'not_allowed'));
+    return say(cur, 'not_allowed');
   }
   cur.pending = null;
 
   if (p.kind === 'reattempt') {
     await writeTms(cur, 'reattempt', p.body);
-    const msgs = say(cur, tpl(cur.lang, 'success_reattempt', {
+    const msgs = say(cur, 'success_reattempt', {
       date: p.body.date, slot: slotLabel(cur.lang, p.body.slot),
-    }), { afterWrite: true });
+    }, { afterWrite: true });
     return await finishAction(cur, msgs, 'reattempt', 'reattempt');
   }
   if (p.kind === 'address') {
@@ -569,30 +583,28 @@ async function confirmPending(cur) {
     };
     await writeTms(cur, 'address', body);
     cur.city = body.city;
-    const msgs = say(cur, tpl(cur.lang, 'success_address'), { afterWrite: true });
+    const msgs = say(cur, 'success_address', {}, { afterWrite: true });
     return await finishAction(cur, msgs, 'address_update', 'address_update');
   }
   if (p.kind === 'prepaid') {
     const r = await writeTms(cur, 'payment-mode', { mode: 'prepaid' });
     const link = r?.payment_link || null;
-    const msgs = say(cur, link
-      ? tpl(cur.lang, 'success_prepaid', { link })
-      : tpl(cur.lang, 'success_prepaid_nolink'), { afterWrite: true });
+    const msgs = say(cur, link ? 'success_prepaid' : 'success_prepaid_nolink', { link }, { afterWrite: true });
     return await finishAction(cur, msgs, 'prepaid', 'prepaid');
   }
   if (p.kind === 'rto') {
     await writeTms(cur, 'rto', { reason: p.body?.reason || 'customer refused' });
-    const msgs = say(cur, tpl(cur.lang, 'success_rto'), { afterWrite: true });
+    const msgs = say(cur, 'success_rto', {}, { afterWrite: true });
     delete cur.queue;
     return await finishAction(cur, msgs, 'rto', 'rto');
   }
-  return await askAgain(cur, tpl(cur.lang, 'ask_again'));
+  return await askAgain(cur, 'ask_again');
 }
 
 async function handleReattempt(cur, { slot, dateInfo }) {
   if (!canDo(cur, 'reattempt')) {
     cur.pending = null; cur.draft = null; cur.failedTries = 0;
-    return say(cur, tpl(cur.lang, 'not_allowed'));
+    return say(cur, 'not_allowed');
   }
   if (Array.isArray(cur.queue)) cur.queue = cur.queue.filter(q => q.kind !== 'reattempt');
   let base = {};
@@ -613,25 +625,25 @@ async function handleReattempt(cur, { slot, dateInfo }) {
   if (invalid) {
     cur.draft = draft; cur.failedTries = 0;
     await store.saveConversation(cur);
-    return say(cur, tpl(cur.lang, invalid === 'sunday' ? 'invalid_date_sunday' : 'invalid_date_range', { dates: datesText }));
+    return say(cur, invalid === 'sunday' ? 'invalid_date_sunday' : 'invalid_date_range', { dates: datesText });
   }
   if (!body.date) {
     cur.draft = draft; cur.failedTries = 0;
     await store.saveConversation(cur);
-    return say(cur, tpl(cur.lang, 'ask_date', { dates: datesText }));
+    return say(cur, 'ask_date', { dates: datesText });
   }
   if (!body.slot) {
     cur.draft = draft; cur.failedTries = 0;
     await store.saveConversation(cur);
-    return say(cur, tpl(cur.lang, 'ask_slot'));
+    return say(cur, 'ask_slot');
   }
   cur.draft = null;
   cur.pending = { kind: 'reattempt', body: { date: body.date, slot: body.slot, note: 'customer chat' } };
   cur.failedTries = 0;
   await store.saveConversation(cur);
-  return say(cur, tpl(cur.lang, 'confirm_reattempt', {
+  return say(cur, 'confirm_reattempt', {
     date: body.date, slot: slotLabel(cur.lang, body.slot),
-  }));
+  });
 }
 
 function pincodeCity(check) {
@@ -647,7 +659,7 @@ async function continueAddress(cur, working) {
     cur.pending = null;
     cur.draft = { kind: 'address', body: working };
     await store.saveConversation(cur);
-    return say(cur, tpl(cur.lang, key));
+    return say(cur, key);
   };
   if (!working.line1) return await missing('ask_address_full');
   if (!/\d/.test(working.line1)) return await missing('ask_house');
@@ -657,7 +669,7 @@ async function continueAddress(cur, working) {
     cur.pending = null;
     cur.draft = { kind: 'address', body: working, awaiting: 'city' };
     await store.saveConversation(cur);
-    return say(cur, tpl(cur.lang, 'ask_city'));
+    return say(cur, 'ask_city');
   }
   cur.draft = null;
   cur.pending = {
@@ -668,15 +680,15 @@ async function continueAddress(cur, working) {
     },
   };
   await store.saveConversation(cur);
-  return say(cur, tpl(cur.lang, 'confirm_address', {
+  return say(cur, 'confirm_address', {
     line1: working.line1, landmark: working.landmark, pincode: working.pincode,
-  }));
+  });
 }
 
 async function handleCityReply(cur, city) {
   if (!canDo(cur, 'address')) {
     cur.pending = null; cur.draft = null; cur.failedTries = 0;
-    return say(cur, tpl(cur.lang, 'not_allowed'));
+    return say(cur, 'not_allowed');
   }
   const prev = cur.draft?.kind === 'address' ? { ...cur.draft.body } : {};
   const working = { ...prev, city };
@@ -689,7 +701,7 @@ async function handleCityReply(cur, city) {
 async function handleAddress(cur, text) {
   if (!canDo(cur, 'address')) {
     cur.pending = null; cur.draft = null; cur.failedTries = 0;
-    return say(cur, tpl(cur.lang, 'not_allowed'));
+    return say(cur, 'not_allowed');
   }
   if (Array.isArray(cur.queue)) cur.queue = cur.queue.filter(q => q.kind !== 'address');
   const pendingBody = cur.pending?.kind === 'address' ? cur.pending.body : null;
@@ -699,10 +711,10 @@ async function handleAddress(cur, text) {
   const hasParsed = Boolean(parsed.line1 || parsed.landmark || parsed.pincode);
 
   if (!hasParsed && !pendingBody && !draftBody) {
-    if (!/address|पता|முகவரி/i.test(text)) return await askAgain(cur, tpl(cur.lang, 'ask_address_full'));
+    if (!/address|पता|முகவரி/i.test(text)) return await askAgain(cur, 'ask_address_full');
     cur.pending = null; cur.failedTries = 0;
     await store.saveConversation(cur);
-    return say(cur, tpl(cur.lang, 'ask_address_full'));
+    return say(cur, 'ask_address_full');
   }
 
   const working = { ...prev };
@@ -731,7 +743,7 @@ async function handleAddress(cur, text) {
       working.validPincode = null;
       cur.draft = { kind: 'address', body: working };
       await store.saveConversation(cur);
-      return say(cur, tpl(cur.lang, 'bad_pincode'));
+      return say(cur, 'bad_pincode');
     }
     if (working.validPincode !== pin) {
       const check = await tms(cur.key, `/v1/pincodes/${pin}`);
@@ -741,7 +753,7 @@ async function handleAddress(cur, text) {
         working.validPincode = null;
         cur.draft = { kind: 'address', body: working };
         await store.saveConversation(cur);
-        return say(cur, tpl(cur.lang, 'bad_pincode'));
+        return say(cur, 'bad_pincode');
       }
       if (check.serviceable === false) {
         working.pincode = '';
@@ -749,7 +761,7 @@ async function handleAddress(cur, text) {
         working.validPincode = null;
         cur.draft = { kind: 'address', body: working };
         await store.saveConversation(cur);
-        return say(cur, tpl(cur.lang, 'unserviceable', { pincode: pin }));
+        return say(cur, 'unserviceable', { pincode: pin });
       }
       // Endpoint city/state is authoritative for this pincode, so an old city cannot conflict.
       const locCity = pincodeCity(check);
@@ -793,22 +805,22 @@ async function callLLM(cur, raw) {
 
 async function applyLLM(cur, res, raw) {
   if (res.language && !detectLanguage(raw)) cur.lang = langFor(cur, res.language);
-  const safeDraft = res.reply && isSafeLLMDraft(res.reply) ? res.reply : null;
 
   if (res.intent === 'opt_out') return await doOptOut(cur);
   if (res.intent === 'abuse') {
     cur.pending = null; cur.draft = null; cur.failedTries = 0;
     cur.status = 'closed'; cur.endedAt = Date.now(); cur.lastAction = 'close_politely';
     await store.saveConversation(cur);
-    return say(cur, tpl(cur.lang, 'abuse'));
+    return say(cur, 'abuse');
   }
   if (res.intent === 'no_promise') {
     cur.pending = null; cur.failedTries = 0; cur.lastAction = 'no_promise';
-    return say(cur, tpl(cur.lang, 'no_promise'));
+    return say(cur, 'no_promise');
   }
   if (res.intent === 'confirm') {
     if (cur.pending) return await confirmPending(cur);
-    return await askAgain(cur, tpl(cur.lang, 'ask_again'));
+    // A bare gemini confirmation with nothing pending is still only a question.
+    return say(cur, 'ask_again');
   }
   if (res.intent === 'change_request') {
     if (cur.pending) {
@@ -816,28 +828,28 @@ async function applyLLM(cur, res, raw) {
       if (cur.pending.kind === 'address') cur.draft = { kind: 'address', body: { ...cur.pending.body } };
       cur.pending = null;
     }
-    return await askAgain(cur, tpl(cur.lang, 'ask_change'));
+    return await askAgain(cur, 'ask_change');
   }
   if (res.intent === 'redirect') {
     cur.pending = null; cur.failedTries = 0; cur.lastAction = 'redirect';
-    return say(cur, safeDraft || tpl(cur.lang, 'redirect'));
+    return sayDraft(cur, res.reply, 'redirect');
   }
   if (res.intent === 'rto') {
-    if (!canDo(cur, 'rto')) return say(cur, tpl(cur.lang, 'not_allowed'));
-    return await askConfirm(cur, { kind: 'rto', body: { reason: 'customer refused' } }, tpl(cur.lang, 'confirm_rto'));
+    if (!canDo(cur, 'rto')) return say(cur, 'not_allowed');
+    return await askConfirm(cur, { kind: 'rto', body: { reason: 'customer refused' } }, 'confirm_rto');
   }
   if (res.intent === 'prepaid') {
-    if (!canDo(cur, 'prepaid')) return say(cur, tpl(cur.lang, 'not_allowed'));
-    return await askConfirm(cur, { kind: 'prepaid', body: { mode: 'prepaid' } }, tpl(cur.lang, 'confirm_prepaid'));
+    if (!canDo(cur, 'prepaid')) return say(cur, 'not_allowed');
+    return await askConfirm(cur, { kind: 'prepaid', body: { mode: 'prepaid' } }, 'confirm_prepaid');
   }
   if (res.intent === 'address') {
-    if (!canDo(cur, 'address')) return say(cur, tpl(cur.lang, 'not_allowed'));
+    if (!canDo(cur, 'address')) return say(cur, 'not_allowed');
     cur.pending = null; cur.failedTries = 0; cur.lastAction = 'address';
     await store.saveConversation(cur);
-    return say(cur, tpl(cur.lang, 'ask_address_full'));
+    return say(cur, 'ask_address_full');
   }
   if (res.intent === 'reattempt') {
-    if (!canDo(cur, 'reattempt')) return say(cur, tpl(cur.lang, 'not_allowed'));
+    if (!canDo(cur, 'reattempt')) return say(cur, 'not_allowed');
     let dateInfo = { found: false };
     if (res.date) dateInfo = { found: true, date: res.date, ...validateDate(res.date) };
     else if (res.dayOffset != null) {
@@ -845,9 +857,9 @@ async function applyLLM(cur, res, raw) {
       dateInfo = { found: true, date: d, ...validateDate(d) };
     }
     if (!dateInfo.found && !res.slot) {
-      return await askAgain(cur, safeDraft || tpl(cur.lang, 'ask_again'));
+      return await askAgain(cur, 'ask_again');
     }
     return await handleReattempt(cur, { slot: res.slot, dateInfo });
   }
-  return await askAgain(cur, safeDraft || tpl(cur.lang, 'ask_again'));
+  return await askAgain(cur, 'ask_again');
 }

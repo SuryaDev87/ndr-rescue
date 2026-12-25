@@ -1,7 +1,7 @@
 # Eval results
 
-- Date (UTC): 2026-12-25T10:23:11.134Z
-- Git commit: `bb3dff9` (plus uncommitted working-tree changes)
+- Date (UTC): 2026-12-25T11:15:50.920Z
+- Git commit: `4f1b710` (plus uncommitted working-tree changes)
 - Command: `npm run eval`
 - Dataset: `pilot-pack/sample_conversations.jsonl` (300 samples)
 - Fixed date used (`NOW_OVERRIDE`): `2026-12-28T12:00:00+05:30` (IST date 2026-12-28, Monday)

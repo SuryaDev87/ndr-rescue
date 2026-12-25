@@ -1,4 +1,5 @@
 // PII masking, opt-out and abuse checks, and promise guards.
+import { templateKind, isKnownTemplate } from './messages.js';
 const PHONE_RE = /(?:\+?91[- ]?)?\b[6-9]\d{9}\b/g;
 const EMAIL_RE = /\b[\w.+-]+@[\w-]+\.[\w.-]+\b/g;
 
@@ -126,12 +127,46 @@ export const claimsActionDone = t => {
   return DONE_CLAIM_RES.some(re => re.test(s));
 };
 
-// Strict check for LLM drafts: any promise-related word or completion claim means use the safe template.
+// Confirmation / action wording in all four languages. Free text with any of these
+// is never allowed outside a code template tied to a real pending action.
+const ACTION_WORDING_RE = new RegExp(
+  [
+    '\\b(thank|thanks|confirm\\w*|proceed\\w*|discussed|noted|arrang\\w*|acknowledg\\w*|schedul\\w*|booked|saved|updated|done|completed?|will\\s+be\\s+(?:done|sent|delivered|scheduled|arranged)|we\\s+will|i\\s+will|as\\s+per|as\\s+discussed)\\b',
+    '\\b(ho\\s+gaya|tay\\s+hai|set\\s+hai|dhanyava?ad|shukriya|aage\\s+badh\\w*)\\b',
+    '(धन्यवाद|हो गया|तय है|सेव हो|अपडेट हो|आगे बढ़|सुनिश्चित|तय कर)',
+    '(நன்றி|முடிந்தது|திட்டமிட|உறுதிப்படுத்த|தொடர்கிற|செய்துவிட்ட|ஆகிவிட்டது)',
+  ].join('|'), 'iu',
+);
+
 const PROMISE_WORDS_TEST_RE = new RegExp(PROMISE_WORDS_RE.source, 'i');
-export const isSafeLLMDraft = t => {
+
+// Allowlist for free text (LLM drafts): only a plain question/clarification is allowed.
+// It must end as a question and must not claim or confirm any action or mention a promise.
+export const isAllowedDraft = t => {
   const s = String(t ?? '').trim();
-  if (!s) return false;
+  if (!s || s.length > 500) return false;
+  if (!/[?？]\s*["')\]]*$/.test(s)) return false;
   if (PROMISE_WORDS_TEST_RE.test(s)) return false;
   if (claimsActionDone(s)) return false;
+  if (ACTION_WORDING_RE.test(s)) return false;
   return true;
 };
+
+// Strict check for LLM drafts kept for existing callers: allowlist only.
+export const isSafeLLMDraft = t => isAllowedDraft(t);
+
+// Central outbound allowlist. A code template passes only if it is a known key and
+// success templates require a just-succeeded TMS write. Free text must be a question.
+export function isAllowedAgentReply(text, { templateKey = null, lang = 'en', afterWrite = false } = {}) {
+  const s = String(text ?? '').trim();
+  if (!s) return false;
+  if (templateKey) {
+    if (!isKnownTemplate(lang, templateKey)) return false;
+    const kind = templateKind(templateKey);
+    if (!kind) return false;
+    if (hasPromise(s)) return false;
+    if (kind === 'success') return afterWrite === true;
+    return !claimsActionDone(s);
+  }
+  return isAllowedDraft(s);
+}

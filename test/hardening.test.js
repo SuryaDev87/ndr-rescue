@@ -182,7 +182,7 @@ test('per-IP rate limit covers /api/chat but not /api/eval, and returns 429 with
 test('daily Gemini cap is shared and falls back to rules; it resets on the next day', async t => {
   const llm = await startFakeLlm();
   t.after(() => llm.close());
-  llm.setReply({ intent: 'redirect', reply: 'I can only help with this delivery.' });
+  llm.setReply({ intent: 'redirect', reply: 'I can only help with this delivery. What would you like to do?' });
   const { base, fake } = await startServer(t, {
     LLM_API_KEY: 'test-key',
     LLM_MODEL: 'gemini-test',
