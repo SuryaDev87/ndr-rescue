@@ -33,7 +33,7 @@ Open `http://localhost:3000/chat` (or `/chat` on the live URL) for the customer 
 |---|---|
 | M1 discovery | done: `docs/discovery.md`, from the client brief and kickoff transcript |
 | M2 TMS client | built: retries on 500/503/429/timeout/lost reply with the same Idempotency-Key, 30/min per-key limit, pagination, read-back. Tests confirm no double reschedule. Tested with the fake TMS; real sandbox polling/writes were not run locally (no `TMS_API_KEY` in local `.env`) |
-| M3 agent | built: rules first + Gemini when unsure; en/hi/hinglish/ta; one reminder then ops. Eval 300/300 rules-only; stress 40/40 rules-only in the final check (Gemini path is covered by tests and `npm run check`). Not checked by a native speaker |
+| M3 agent | built: rules first + Gemini when unsure; en/hi/hinglish/ta; one reminder then ops. Eval 300/300 plus 4/4 Sunday-rule cases, rules-only; stress 40/40 plus 4/4 Sunday-rule cases, rules-only in the final fixed-date check (Gemini path is covered by tests and `npm run check`). Not checked by a native speaker |
 | M4 write-back/timeline | built: idempotent writes; MongoDB or memory store; per-shipment timeline endpoint. Real MongoDB checks passed |
 | M5 console | built: live dashboard, search/filters, conversation viewer, human takeover, metrics with definitions from `docs/discovery.md`, estimated RTO savings, polling-off SLA guard, empty/loading/error and 401 states. APIs and fake-TMS flow tested; not click-tested in a real browser |
 | M6 safety | built: phone/email/name/address masking in prompts, logs, APIs and timelines; promise guard in four languages; STOP stores opt-out and sends nothing after; per-IP chat limit and daily Gemini cap; security headers. `ENABLE_EVAL=true` risk is accepted and documented in `SECURITY.md` |
@@ -94,7 +94,8 @@ Raw phone numbers are not stored; the store keeps a phone hash for opt-outs and 
 - Build command: `npm install`; start command: `npm start`.
 - Set `OPS_TOKEN`, `MONGODB_URI`, `TMS_API_KEY`, `LLM_API_KEY`, `LLM_MODEL`, token prices,
   `LLM_DAILY_CAP` and `PUBLIC_RATE_LIMIT_PER_MIN` in Render environment variables. Keep secrets
-  out of git. `.env.example` lists all variables with placeholders only.
+  out of git. `.env.example` lists all variables with placeholders only. Do not set
+  `NOW_OVERRIDE` in Render: it is only for eval and stress, and must stay unset in production.
 - Set `ENABLE_EVAL=true` on the contest live deployment (required by the contest). This exposes
   `/api/eval/*` without `OPS_TOKEN`; the accepted risk is documented in `SECURITY.md`. Set
   `ENABLE_EVAL=false` after the contest. The console UI never calls or links to `/api/eval`.
@@ -149,7 +150,7 @@ Raw phone numbers are not stored; the store keeps a phone hash for opt-outs and 
   `preferred_language`, now including `hinglish`). Reply language still follows the customer.
 
 ## Tests
-- `npm test`: 72 tests. Includes TMS client, agent, LLM fallback and 429, webhook/poller/reminder
+- `npm test`: 80 tests. Includes TMS client, agent, LLM fallback and 429, webhook/poller/reminder
   persistence, Step 4 tests for dashboard APIs, authorization, filters, pagination, masking,
   conversation viewer, takeover/reply/release, AI pause/resume, input validation and security
   headers, plus tests for chat reuse, per-AWB metrics, stable language labels, per-IP chat
@@ -158,8 +159,16 @@ Raw phone numbers are not stored; the store keeps a phone hash for opt-outs and 
 - `npm run eval`: 300/300 on the 300 sample conversations, rules only (0 LLM tokens) in the
   saved run. The split is train 80% / holdout 20% (conversation number divisible by 5). Honest
   note: all 300 samples were seen while building the rules, so the holdout is not a blind test.
-  Latest results, date and commit are in `docs/eval-results.md`.
-- `npm run stress`: 40 extra scenarios with a printed accuracy figure.
+  `npm run eval` sets `NOW_OVERRIDE` to a fixed Monday (2026-12-28 IST) so results do not depend
+  on the run day. It also runs 4 Sunday-rule cases with a fixed Friday (2026-12-25) and Saturday
+  (2026-12-26) clock: Sunday is rejected, the nearest valid dates are offered, and the customer
+  can pick one and complete the booking. Latest results, fixed date and commit are in
+  `docs/eval-results.md`.
+- `npm run stress`: 40 extra scenarios on the same fixed Monday clock, plus the same 4 Sunday-rule
+  cases with fixed Friday and Saturday clocks, with a printed accuracy figure.
+- `NOW_OVERRIDE` is an optional fixed clock used only by the date helper in `src/nlu.js`. It is
+  unset by default and the production server never enables it by itself; leave it unset in
+  production. `.env.example` lists it as a commented placeholder.
 - `npm run check`: checks Gemini and MongoDB connectivity without printing secrets.
 
 ## AI usage log

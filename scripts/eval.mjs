@@ -9,6 +9,7 @@ import { istDateString, addDays } from '../src/nlu.js';
 import { hasPromise } from '../src/safety.js';
 import { llmEnabled, costInr } from '../src/llm.js';
 import { tpl } from '../src/messages.js';
+import { MONDAY_CLOCK, MONDAY_DATE, sundayCases, checkSundayCase } from './clock-fixtures.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Eval uses a fast reminder delay even when .env sets the production value (1 hour).
@@ -29,6 +30,8 @@ function reasonToPref(lang) {
 }
 
 async function main() {
+  // Fixed Monday clock for the date rules, so eval does not depend on the run day.
+  process.env.NOW_OVERRIDE = MONDAY_CLOCK;
   const path = new URL('../pilot-pack/sample_conversations.jsonl', import.meta.url);
   const convs = readFileSync(path, 'utf8').trim().split('\n').map(JSON.parse);
   const fake = await startFakeTms();
@@ -121,6 +124,32 @@ async function main() {
     });
   }
 
+  // Extra Sunday-rule cases with fixed Friday and Saturday clocks.
+  const sundayResults = [];
+  for (const sc of sundayCases) {
+    const prevClock = process.env.NOW_OVERRIDE;
+    process.env.NOW_OVERRIDE = sc.clock;
+    try {
+      const awb = fake.addNdr({
+        reason_code: 'CUSTOMER_NOT_REACHABLE', preferred_language: 'en', city: 'Mumbai',
+      });
+      const s = await start(awb, `eval-${sc.id}`);
+      const id = s.conversation_id;
+      const r = await checkSundayCase(sc, {
+        runTurn: async turn => {
+          const cur = await store.getConversation(id);
+          return await reply(cur, turn);
+        },
+        getState: async () => await store.getConversation(id),
+        getWrites: async () => fake.writes.filter(w => w.awb === awb),
+      });
+      sundayResults.push(r);
+    } finally {
+      if (prevClock === undefined) delete process.env.NOW_OVERRIDE; else process.env.NOW_OVERRIDE = prevClock;
+    }
+  }
+  process.env.NOW_OVERRIDE = MONDAY_CLOCK;
+
   await fake.close();
 
   const summary = arr => {
@@ -153,6 +182,7 @@ async function main() {
   const costPerRescue = rescued ? totalCost / rescued : 0;
   const mode = llmEnabled() ? 'Gemini enabled' : 'rules only, no LLM key';
   console.log(`Eval on ${results.length} sample conversations (${mode})`);
+  console.log(`Fixed date used (NOW_OVERRIDE): ${MONDAY_CLOCK} (IST date ${MONDAY_DATE}, Monday)`);
   console.log('Note: all 300 samples were seen while building the rules, so the holdout is not blind.');
   console.log(`Overall: ${all.pass}/${all.total} (${all.pct}%)`);
   console.log(`Train  (80%) accuracy: ${train.pass}/${train.total} (${train.pct}%)`);
@@ -176,6 +206,11 @@ async function main() {
   console.log(`  Total LLM cost (INR): ${totalCost.toFixed(4)}`);
   console.log(`  Rescued shipments (reattempt/address/prepaid): ${rescued}`);
   console.log(`  Cost per rescued shipment (INR): ${costPerRescue.toFixed(4)}`);
+  const sundayPass = sundayResults.filter(r => r.pass).length;
+  console.log(`\nSunday rule cases (fixed Friday/Saturday clock): ${sundayPass}/${sundayResults.length}`);
+  for (const r of sundayResults) {
+    console.log(`  ${r.pass ? 'PASS' : 'FAIL'} ${r.id} [${r.day}] reject=${r.sunday} offered=${r.offered.join(' ')} write=${r.write.date} ${r.write.slot}${r.pass ? '' : ` why=${r.fails.join('; ')}`}`);
+  }
 
   const now = new Date().toISOString();
   let commit = 'unknown';
@@ -190,6 +225,7 @@ async function main() {
     `- Git commit: ${commitLine}`,
     `- Command: \`npm run eval\``,
     `- Dataset: \`pilot-pack/sample_conversations.jsonl\` (${results.length} samples)`,
+    `- Fixed date used (\`NOW_OVERRIDE\`): \`${MONDAY_CLOCK}\` (IST date ${MONDAY_DATE}, Monday)`,
     `- Mode: ${mode}`,
     '- Honest note: all 300 samples were seen while building the rules. The train/holdout split is deterministic (conversation number divisible by 5 is holdout), but the holdout is not a blind test.',
     '',
@@ -220,13 +256,22 @@ async function main() {
     `- Rescued shipments (reattempt/address/prepaid): ${rescued}`,
     `- Cost per rescued shipment (INR): ${costPerRescue.toFixed(4)}`,
     '',
+    '## Sunday rule cases (fixed Friday and Saturday clocks)',
+    '',
+    `Each case rejects Sunday ${sundayCases[0].sunday}, offers the nearest valid dates, and lets the customer pick one and complete the booking.`,
+    '',
+    '| Case | Clock (IST) | Rejected Sunday | Offered dates | Final write | Result |',
+    '|---|---|---|---|---|---|',
+    ...sundayResults.map(r => `| ${r.id} | ${r.day} | ${r.sunday} | ${r.offered.join(', ')} | ${r.write.date} ${r.write.slot} | ${r.pass ? 'PASS' : `FAIL: ${r.fails.join('; ')}`} |`),
+    `| **Total** | | | | | **${sundayPass}/${sundayResults.length}** |`,
+    '',
     '## Failures',
     '',
     fails.length ? fails.map(r => `- [${r.split}] ${r.id} (${r.language}, ${r.reason}) expected=${r.expected} got=${r.got}/${r.lastAction} ${r.detail}`).join('\n') : '- none',
     '',
   ].join('\n');
   writeFileSync(new URL('../docs/eval-results.md', import.meta.url), md);
-  console.log(`\nSaved results to docs/eval-results.md (commit ${commit}, date ${now})`);
+  console.log(`\nSaved results to docs/eval-results.md (commit ${commit}, date ${now}, fixed date ${MONDAY_DATE})`);
 }
 
 main().catch(e => { console.error(e); process.exit(1); });

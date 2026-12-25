@@ -6,6 +6,10 @@ import { start, reply } from '../src/agent.js';
 import { store } from '../src/store.js';
 import { istDateString, addDays, weekdayOf, allowedDates } from '../src/nlu.js';
 import { costInr, llmEnabled } from '../src/llm.js';
+import { MONDAY_CLOCK, MONDAY_DATE, sundayCases, checkSundayCase } from './clock-fixtures.mjs';
+
+// Fixed Monday clock for the date rules, so stress does not depend on the run day.
+process.env.NOW_OVERRIDE = MONDAY_CLOCK;
 
 const today = istDateString();
 const WD_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
@@ -168,12 +172,45 @@ async function main() {
 
     results.push({ sc, conv, writes, fails, llmErrs, llmCalls: conv.llmCalls || 0 });
   }
+
+  // Extra Sunday-rule cases with fixed Friday and Saturday clocks.
+  const sundayResults = [];
+  for (const sc of sundayCases) {
+    const prevClock = process.env.NOW_OVERRIDE;
+    process.env.NOW_OVERRIDE = sc.clock;
+    try {
+      const awb = fake.addNdr({
+        reason_code: 'CUSTOMER_NOT_REACHABLE', preferred_language: 'en', city: 'Mumbai',
+      });
+      const s = await start(awb, `stress-${sc.id}`);
+      const id = s.conversation_id;
+      const r = await checkSundayCase(sc, {
+        runTurn: async turn => {
+          const cur = await store.getConversation(id);
+          return await reply(cur, turn);
+        },
+        getState: async () => await store.getConversation(id),
+        getWrites: async () => fake.writes.filter(w => w.awb === awb),
+      });
+      sundayResults.push(r);
+    } finally {
+      if (prevClock === undefined) delete process.env.NOW_OVERRIDE; else process.env.NOW_OVERRIDE = prevClock;
+    }
+  }
+  process.env.NOW_OVERRIDE = MONDAY_CLOCK;
   await fake.close();
 
   const failed = results.filter(r => r.fails.length);
   const accuracy = results.length ? (100 * (results.length - failed.length) / results.length).toFixed(1) : '0.0';
-  console.log(`\nPassed ${results.length - failed.length}/${results.length} (accuracy ${accuracy}%)`);
+  const sundayPass = sundayResults.filter(r => r.pass).length;
+  console.log(`\nFixed date used (NOW_OVERRIDE): ${MONDAY_CLOCK} (IST date ${MONDAY_DATE}, Monday)`);
+  console.log(`Passed ${results.length - failed.length}/${results.length} (accuracy ${accuracy}%)`);
   console.log(`Accuracy: ${accuracy}%`);
+  console.log(`Sunday rule cases (fixed Friday/Saturday clock): ${sundayPass}/${sundayResults.length}`);
+  for (const r of sundayResults) {
+    console.log(`  ${r.pass ? 'PASS' : 'FAIL'} ${r.id} [${r.day}] reject=${r.sunday} offered=${r.offered.join(' ')} write=${r.write.date} ${r.write.slot}${r.pass ? '' : ` why=${r.fails.join('; ')}`}`);
+  }
+  console.log(`Overall extra+base: ${results.length - failed.length + sundayPass}/${results.length + sundayResults.length}`);
   if (failed.length) {
     console.log('\nFAILURES:');
     for (const r of failed) {

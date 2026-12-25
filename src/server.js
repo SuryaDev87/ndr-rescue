@@ -80,6 +80,9 @@ async function conversationDetail(c) {
   };
 }
 
+if (process.env.NOW_OVERRIDE) {
+  console.warn('warning: NOW_OVERRIDE is set; date rules use a fixed clock (do not set this in production)');
+}
 if (ENABLE_EVAL === 'true') {
   // Required by the contest on the live deployment. See SECURITY.md for the accepted risk.
   console.warn('warning: ENABLE_EVAL=true exposes /api/eval/* without OPS_TOKEN (see SECURITY.md)');

@@ -147,7 +147,19 @@ export function parseSlot(text) {
 }
 
 // ---------- dates (IST) ----------
-export const istDateString = (now = new Date()) =>
+// Optional fixed clock for the date rules only. Unset in production, so the date
+// helpers use the real clock. Set NOW_OVERRIDE to an ISO date or time (for example
+// 2026-12-28T12:00:00+05:30) only for eval and stress. Invalid values are ignored.
+export function dateClockNow() {
+  const raw = process.env.NOW_OVERRIDE;
+  if (raw) {
+    const t = Date.parse(raw);
+    if (!Number.isNaN(t)) return new Date(t);
+  }
+  return new Date();
+}
+
+export const istDateString = (now = dateClockNow()) =>
   new Date(now.getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
 
 export function addDays(dateStr, n) {
@@ -164,7 +176,7 @@ function realDate(dateStr) {
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === dateStr;
 }
 
-export function validateDate(dateStr, now = new Date()) {
+export function validateDate(dateStr, now = dateClockNow()) {
   if (!realDate(dateStr)) return { ok: false, reason: 'format' };
   const today = istDateString(now);
   if (dateStr < today || dateStr > addDays(today, 3)) return { ok: false, reason: 'range' };
@@ -172,7 +184,7 @@ export function validateDate(dateStr, now = new Date()) {
   return { ok: true };
 }
 
-export function allowedDates(now = new Date()) {
+export function allowedDates(now = dateClockNow()) {
   const today = istDateString(now);
   return [0, 1, 2, 3].map(n => addDays(today, n)).filter(d => weekdayOf(d) !== 0);
 }
@@ -241,7 +253,7 @@ const ORDINAL_PICK_RE = new RegExp(
 );
 
 // Pick a date by its position in the offered list ("second one", "option 2").
-export function parseDatePick(text, now = new Date()) {
+export function parseDatePick(text, now = dateClockNow()) {
   const s = collapseRepeats(normalizeText(text));
   const m = s.match(ORDINAL_PICK_RE);
   if (!m) return null;
@@ -290,7 +302,7 @@ function dateInMonth(day, today) {
   return mkDate(y, mo, day);
 }
 
-export function parseDatePhrase(text, now = new Date()) {
+export function parseDatePhrase(text, now = dateClockNow()) {
   const s = collapseRepeats(normalizeText(text));
   const result = dateStr => ({ found: true, date: dateStr, ...validateDate(dateStr, now) });
   const today = istDateString(now);

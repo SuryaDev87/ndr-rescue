@@ -149,6 +149,24 @@ test('slot and date variants within today to +3, not Sunday', () => {
   assert.deepEqual(allowedDates(sat), ['2026-12-26', '2026-12-28', '2026-12-29']);
 });
 
+test('date clock override applies only when NOW_OVERRIDE is explicitly set', () => {
+  const prev = process.env.NOW_OVERRIDE;
+  try {
+    delete process.env.NOW_OVERRIDE;
+    assert.equal(istDateString(), istDateString(new Date()));
+    process.env.NOW_OVERRIDE = '2026-12-28T12:00:00+05:30'; // Monday
+    assert.equal(istDateString(), '2026-12-28');
+    assert.deepEqual(allowedDates(), ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31']);
+    process.env.NOW_OVERRIDE = '2026-12-26T12:00:00+05:30'; // Saturday
+    assert.equal(validateDate('2026-12-27').reason, 'sunday');
+    assert.deepEqual(allowedDates(), ['2026-12-26', '2026-12-28', '2026-12-29']);
+    process.env.NOW_OVERRIDE = 'not-a-date';
+    assert.equal(istDateString(), istDateString(new Date()));
+  } finally {
+    if (prev === undefined) delete process.env.NOW_OVERRIDE; else process.env.NOW_OVERRIDE = prev;
+  }
+});
+
 test('address parser handles all four languages and corrections', () => {
   const en = parseAddress('The address is wrong. It is Flat 302, Shanti Apartments, Sector 21, near SBI ATM, pincode 560038');
   assert.deepEqual(en, { line1: 'Flat 302, Shanti Apartments, Sector 21', landmark: 'SBI ATM', pincode: '560038' });
