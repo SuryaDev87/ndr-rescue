@@ -38,7 +38,7 @@ Open `http://localhost:3000/chat` (or `/chat` on the live URL) for the customer 
 | M5 console | built: live dashboard, search/filters, conversation viewer, human takeover, metrics with definitions from `docs/discovery.md`, estimated RTO savings, polling-off SLA guard, empty/loading/error and 401 states. APIs and fake-TMS flow tested; not click-tested in a real browser |
 | M6 safety | built: phone/email/name/address masking in prompts, logs, APIs and timelines; promise guard in four languages; STOP stores opt-out and sends nothing after; per-IP chat limit and daily Gemini cap; security headers. `ENABLE_EVAL=true` risk is accepted and documented in `SECURITY.md` |
 | Brand config (G2) | built: `config/brands.json` sets tone, allowed actions and languages per brand; unknown brands use safe defaults; prepaid and disallowed languages are blocked in code |
-| Eval and cost (G1) | built: `npm run eval` prints per-action outcome accuracy, train/holdout accuracy, cost per rescued shipment, and writes `docs/eval-results.md` with date and commit |
+| Eval and cost (G1) | built: `npm run eval` prints per-action outcome accuracy, train/holdout accuracy, cost per rescued shipment, and writes `docs/eval-results.md` with date and commit. Small real-Gemini sample (20 conversations, not a production estimate): 17 successful Gemini calls plus 2 HTTP 503 fallbacks, 11037 input / 1234 output tokens, INR 0.575649 total, INR 0.028782 per conversation, INR 0.035978 per rescued shipment |
 | Intake | built: poller + webhook with shared dedupe; 30-minute contact SLA metric. Webhook accepts any POST when `WEBHOOK_SECRET` is unset |
 | Reminders | built: stored due time, one reminder, survives restart (sweeper) |
 | Customer chat `/chat` | built: WhatsApp-style bubbles, starts a conversation for an AWB, reuses the active chat for the same AWB, responsive, no CDN, DOM text nodes only. It is a web page, not a real WhatsApp Business integration. Public with per-IP limit on `/chat` and `/api/chat/*`, daily Gemini cap on all routes; closed chats reply briefly without writes; after STOP nothing is sent (documented in `SECURITY.md`) |
@@ -166,6 +166,15 @@ Raw phone numbers are not stored; the store keeps a phone hash for opt-outs and 
   `docs/eval-results.md`.
 - `npm run stress`: 40 extra scenarios on the same fixed Monday clock, plus the same 4 Sunday-rule
   cases with fixed Friday and Saturday clocks, with a printed accuracy figure.
+- Small real-Gemini sample (20 conversations, not a production estimate): run on a fresh sandbox
+  tenant with the in-memory store and the real Gemini path, across all five reason codes in
+  English, Hinglish, Hindi and Tamil, with indirect and typo-heavy first turns. Result: 20/20
+  correct TMS writes (verified by TMS read-back), 16 rescued shipments, 0 conversations ended
+  asked again or handed over. 17 successful Gemini calls plus 2 HTTP 503 failures; in both
+  503 cases the agent asked again, then completed the write from the next clear message with
+  rules. Tokens input=11037, output=1234; total INR 0.575649; INR 0.028782 per conversation;
+  INR 0.035978 per rescued shipment. Rules handled 55 of 72 customer turns without calling
+  Gemini. Details and per-conversation costs are in `docs/eval-results.md`.
 - `NOW_OVERRIDE` is an optional fixed clock used only by the date helper in `src/nlu.js`. It is
   unset by default and the production server never enables it by itself; leave it unset in
   production. `.env.example` lists it as a commented placeholder.

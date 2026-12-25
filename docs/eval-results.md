@@ -66,3 +66,42 @@ Each case rejects Sunday 2026-12-27, offers the nearest valid dates, and lets th
 ## Failures
 
 - none
+
+## Small real-Gemini sample (20 conversations, not a production estimate)
+
+This is a small scripted sample, not a production estimate. The main 300-sample eval above is rules-only (0 Gemini tokens). This sample ran on a fresh sandbox TMS tenant with the in-memory store and the real Gemini path.
+
+- Date (UTC): 2026-12-25T12:09:18.241Z
+- Scope: 20 conversations across all five reason codes, in English, Hinglish, Hindi and Tamil. First turns were indirect or typo-heavy so the rules alone could not route them.
+- Correct TMS writes: 20/20 (each verified by reading the shipment back from TMS)
+- Rescued shipments (reattempt/address/prepaid): 16
+- Outcomes that ended asked again or handed over: 0 asked again, 0 handed over
+- Gemini calls: 17 successful calls (plus 2 HTTP 503 failures; 19 requests in total). 3 conversations had no successful Gemini call; rules handled 55 of 72 customer turns without calling Gemini.
+- LLM tokens: input=11037, output=1234 (total 12271)
+- Total Gemini cost (INR): 0.575649
+- Cost per conversation (INR): 0.028782
+- Cost per rescued shipment (INR): 0.035978
+- Gemini errors: 2 HTTP 503 responses. In both cases the agent logged `llm failed: LLM 503`, sent the safe ask-again question, then handled the next clear customer message with rules and completed the TMS write. No 429 or invalid-JSON errors were seen.
+
+| # | AWB | Reason | Language | Gemini calls (successful) | Tokens in/out | Cost (INR) | Outcome | TMS write |
+|---:|---|---|---|---:|---|---:|---|---|
+| 1 | DLV990B100022 | ADDRESS_ISSUE | en | 1 | 649/69 | 0.033048 | address_update | verified |
+| 2 | DLV990B100036 | ADDRESS_ISSUE | hi | 1 | 643/61 | 0.031086 | address_update | verified |
+| 3 | DLV990B100050 | ADDRESS_ISSUE | hinglish | 1 | 650/73 | 0.033975 | address_update | verified |
+| 4 | DLV990B100069 | ADDRESS_ISSUE | ta | 0 | 0/0 | 0.000000 | address_update | verified |
+| 5 | DLV990B100010 | COD_NOT_READY | en | 1 | 652/69 | 0.033129 | prepaid | verified |
+| 6 | DLV990B100005 | COD_NOT_READY | hinglish | 1 | 649/65 | 0.032148 | prepaid | verified |
+| 7 | DLV990B100030 | COD_NOT_READY | hi | 0 | 0/0 | 0.000000 | reattempt | verified |
+| 8 | DLV990B100114 | COD_NOT_READY | ta | 1 | 649/72 | 0.033723 | prepaid | verified |
+| 9 | DLV990B100000 | CUSTOMER_NOT_REACHABLE | en | 1 | 655/93 | 0.038610 | reattempt | verified |
+| 10 | DLV990B100002 | CUSTOMER_NOT_REACHABLE | hinglish | 1 | 652/69 | 0.033129 | reattempt | verified |
+| 11 | DLV990B100003 | CUSTOMER_NOT_REACHABLE | hi | 1 | 650/82 | 0.036000 | reattempt | verified |
+| 12 | DLV990B100015 | CUSTOMER_NOT_REACHABLE | ta | 1 | 651/78 | 0.035127 | reattempt | verified |
+| 13 | DLV990B100006 | CUSTOMER_REFUSED | en | 1 | 648/70 | 0.033246 | rto | verified |
+| 14 | DLV990B100009 | CUSTOMER_REFUSED | hinglish | 1 | 643/64 | 0.031761 | rto | verified |
+| 15 | DLV990B100020 | CUSTOMER_REFUSED | hi | 1 | 648/63 | 0.031671 | rto | verified |
+| 16 | DLV990B100123 | CUSTOMER_REFUSED | ta | 1 | 644/67 | 0.032463 | rto | verified |
+| 17 | DLV990B100011 | FUTURE_DELIVERY_REQUESTED | en | 1 | 650/74 | 0.034200 | reattempt | verified |
+| 18 | DLV990B100024 | FUTURE_DELIVERY_REQUESTED | hinglish | 1 | 653/83 | 0.036306 | reattempt | verified |
+| 19 | DLV990B100035 | FUTURE_DELIVERY_REQUESTED | hi | 0 | 0/0 | 0.000000 | reattempt | verified |
+| 20 | DLV990B100007 | FUTURE_DELIVERY_REQUESTED | ta | 1 | 651/82 | 0.036027 | reattempt | verified |
