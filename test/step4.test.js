@@ -124,6 +124,10 @@ test('rescueStatus maps stored states to dashboard indicators', () => {
   assert.equal(rescueStatus({ status: 'closed', outcome: 'prepaid' }), 'rescued');
   assert.equal(rescueStatus({ status: 'closed', outcome: 'rto' }), 'failed');
   assert.equal(rescueStatus({ status: 'closed', outcome: 'opt-out' }), 'opted_out');
+  assert.equal(rescueStatus({ status: 'closed', lastAction: 'close_politely' }), 'closed_no_action');
+  assert.equal(rescueStatus({ status: 'closed' }), 'closed_no_action');
+  assert.equal(rescueStatus({ status: 'closed', outcome: 'other' }), 'closed_no_action');
+  assert.equal(rescueStatus({ status: 'closed', outcome: 'rto', lastAction: 'rto' }), 'failed');
   assert.equal(rescueStatus({ status: 'human', takeoverActive: true }), 'human_takeover');
   assert.equal(rescueStatus({ status: 'human', lastAction: 'handover' }), 'escalated');
 });
@@ -183,6 +187,9 @@ test('console files load with security headers and no eval or secret references'
   assert.ok(!jsText.includes('innerHTML'), 'no unsafe HTML rendering');
   assert.ok(!jsText.includes('/api/eval'), 'console does not call eval routes');
   assert.ok(!jsText.includes('ops-test'), 'token is not hardcoded');
+  assert.ok(jsText.includes('Closed, no action'), 'closed no-action label exists');
+  assert.ok(!jsText.includes('renderSummary(data.metrics || {});'), 'polling flag is passed on every summary render');
+  assert.ok(jsText.includes('renderSummary(data.metrics || {}, data.pollingEnabled !== false)'));
 
   const css = await fetch(base + '/styles.css');
   assert.equal(css.status, 200);

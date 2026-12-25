@@ -217,6 +217,61 @@ const DATE_OF_MONTH_RES = [
   /(?<![\p{L}\p{M}])([1-3]?\d)\s*(?:तारीख|தேதி)(?![\p{L}\p{M}])/giu,
   /\b([1-3]?\d)(?:st|nd|rd|th)\s+ko\b/gi,
 ];
+// A bare day number such as "26" in "26 evening" or "26 ko".
+const BARE_DAY_RE = /(?<![\d\-/.])([1-3]?\d)(?:st|nd|rd|th)?(?![\d\-/.])/gi;
+const ADDRESS_AFTER_DAY_RE = /^\s*(?:cross|street|st\b|road|lane|floor|block|sector|plot|flat|house|main|stage|phase|ward|nagar|colony|gate|park|office)\b/i;
+const ADDRESS_BEFORE_DAY_RE = /\b(?:flat|house|h\.?\s*no\.?|plot|gate|sector|block|floor|room|door|shop|ward|near|number|no\.?|building|apartment|apartments|lane|street|road|cross|nagar|colony|phase|stage|main|office|park)\s*$/i;
+const DAY_ONLY_FILLER_RE = /^(?:the|on|for|date|din|ko|tarikh|tarekh|please|pls|only|hi|just|about|around|is|hai|है|को|तारीख|दिन|தேதி|அன்று)+$/iu;
+const DAY_CONTEXT_RE = /\b(?:ko|tarikh|tarekh|date)\b|(?:को|तारीख|दिन)|(?:தேதி|நாள்|அன்று)/iu;
+
+const ORDINAL_PICK_WORDS = {
+  first: 0, '1st': 0, pehla: 0, pehli: 0, 'पहला': 0, 'पहली': 0, 'முதல்': 0,
+  second: 1, '2nd': 1, dusra: 1, doosra: 1, dusri: 1, 'दूसरा': 1, 'दूसरी': 1, 'இரண்டாவது': 1,
+  third: 2, '3rd': 2, teesra: 2, tisra: 2, 'तीसरा': 2, 'तीसरी': 2, 'மூன்றாவது': 2,
+  fourth: 3, '4th': 3, chautha: 3, 'चौथा': 3, 'நான்காவது': 3,
+};
+const ORDINAL_PICK_RE = new RegExp(
+  [
+    '\\b(?:the\\s+)?(first|second|third|fourth)\\s+(?:one|option|date|wala|wali)\\b',
+    '\\b(?:the\\s+)?(first|second|third|fourth)\\s*$',
+    '\\b(?:option|number|no\\.?|#)\\s*([1-4])\\b',
+    '\\b([1-4])(?:st|nd|rd|th)\\s+(?:one|option|wala|wali)\\b',
+    '(?<![\\p{L}\\p{M}])(pehla|pehli|dusra|doosra|dusri|teesra|tisra|chautha|पहला|पहली|दूसरा|दूसरी|तीसरा|तीसरी|चौथा|முதல்|இரண்டாவது|மூன்றாவது|நான்காவது)(?:\\s+(?:one|wala|wali|वाला|वाली))?(?![\\p{L}\\p{M}])',
+  ].join('|'), 'iu',
+);
+
+// Pick a date by its position in the offered list ("second one", "option 2").
+export function parseDatePick(text, now = new Date()) {
+  const s = collapseRepeats(normalizeText(text));
+  const m = s.match(ORDINAL_PICK_RE);
+  if (!m) return null;
+  const token = (m[1] || m[2] || m[3] || '').toLowerCase();
+  let index = Object.prototype.hasOwnProperty.call(ORDINAL_PICK_WORDS, token)
+    ? ORDINAL_PICK_WORDS[token] : null;
+  if (index === null && /^[1-4]$/.test(token)) index = Number(token) - 1;
+  if (index === null) return null;
+  const dates = allowedDates(now);
+  const date = dates[index];
+  if (!date) return null;
+  return { found: true, date, ...validateDate(date, now) };
+}
+
+function isBareDayContext(s, start, end, matchedText) {
+  const before = s.slice(0, start);
+  const after = s.slice(end);
+  if (ADDRESS_BEFORE_DAY_RE.test(before)) return false;
+  if (/^\s*ko\b/i.test(after)) return true;
+  if (/\d\s*(?:st|nd|rd|th)\s*$|\d\s*$/i.test(before) && ADDRESS_AFTER_DAY_RE.test(after)) return false;
+  if (ADDRESS_AFTER_DAY_RE.test(after) && !parseSlot(s) && !DAY_CONTEXT_RE.test(s)) return false;
+  if (parseSlot(s)) return true;
+  if (DAY_CONTEXT_RE.test(s)) return true;
+  // A short reply that is only the day phrase, e.g. "26", "26th", "the 26th".
+  const rest = s.replace(matchedText, ' ').replace(/[\s,.!?;:'"()\-]+/g, ' ').trim();
+  if (!rest) return true;
+  if (DAY_ONLY_FILLER_RE.test(rest.replace(/\s+/g, ' ').trim())) return true;
+  if (/^the$/i.test(rest)) return true;
+  return false;
+}
 const MONTH_DAY_G_RE = new RegExp(MONTH_DAY_RE.source, 'giu');
 const DAY_MONTH_G_RE = new RegExp(DAY_MONTH_RE.source, 'giu');
 const WEEKDAY_G_RE = new RegExp(WEEKDAY_RE.source, 'giu');
@@ -242,12 +297,12 @@ export function parseDatePhrase(text, now = new Date()) {
   const year = Number(today.slice(0, 4));
   const cands = [];
 
-  const add = (re, make) => {
+  const add = (re, make, bare = false) => {
     re.lastIndex = 0;
     let m;
     while ((m = re.exec(s))) {
       const d = make(m);
-      if (d) cands.push({ start: m.index, end: m.index + m[0].length, date: d });
+      if (d) cands.push({ start: m.index, end: m.index + m[0].length, date: d, bare });
       if (m.index === re.lastIndex) re.lastIndex++;
     }
   };
@@ -269,19 +324,31 @@ export function parseDatePhrase(text, now = new Date()) {
     const n = Number(m[1]);
     return n >= 1 && n <= 7 ? addDays(today, n) : null;
   });
-  for (const re of DATE_OF_MONTH_RES) add(re, m => dateInMonth(Number(m[1]), today));
+  for (const re of DATE_OF_MONTH_RES) add(re, m => {
+    const day = Number(m[1]);
+    return day >= 1 && day <= 31 ? dateInMonth(day, today) : null;
+  });
+  add(BARE_DAY_RE, m => {
+    const day = Number(m[1]);
+    if (day < 1 || day > 31) return null;
+    if (!isBareDayContext(s, m.index, m.index + m[0].length, m[0])) return null;
+    return dateInMonth(day, today);
+  }, true);
   add(WEEKDAY_G_RE, m => {
     const target = WEEKDAYS[m[1].toLowerCase()];
     const delta = (target - weekdayOf(today) + 7) % 7;
     return addDays(today, delta);
   });
 
-  // Prefer the earliest non-negated mention; longer matches win over inner words.
-  cands.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
-  for (const c of cands) {
-    if (isNegated(s, c.start, c.end)) continue;
-    return result(c.date);
-  }
+  // Prefer explicit date phrases over bare day numbers, then the earliest mention.
+  // Longer matches at the same start win over inner words.
+  const usable = cands.filter(c => !isNegated(s, c.start, c.end));
+  const explicit = usable.filter(c => !c.bare);
+  const pool = explicit.length ? explicit : usable;
+  pool.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
+  if (pool.length) return result(pool[0].date);
+  const pick = parseDatePick(s, now);
+  if (pick) return pick;
   return { found: false };
 }
 
@@ -398,6 +465,17 @@ export function parseAddress(text) {
   if (!line1 || FILLER_SEGMENT_RE.test(line1)) line1 = null;
 
   return { line1, landmark, pincode };
+}
+
+// A short city-name reply while the address flow waits for the city.
+const CITY_PREFIX_RE = /^\s*(?:city|sheher|shahar|district|शहर|जिला|நகரம்|மாவட்டம்)\s*(?:is|hai|है|:|-)?\s*/iu;
+const CITY_SUFFIX_RE = /\s+(?:mein|me|only|please|pls|ji)\s*$/iu;
+export function parseCityReply(text) {
+  let s = String(text ?? '').trim().replace(CITY_PREFIX_RE, '');
+  s = s.replace(/^[\s,.:;\-]+|[\s,.:;\-]+$/g, '').replace(CITY_SUFFIX_RE, '').replace(/\s+/g, ' ').trim();
+  if (!s || s.length < 2 || s.length > 60) return null;
+  if (!/^[\p{L}\p{M}][\p{L}\p{M}\s.'\-]*$/u.test(s)) return null;
+  return s;
 }
 
 // ---------- other intents ----------

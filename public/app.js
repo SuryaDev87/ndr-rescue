@@ -28,6 +28,7 @@
     contacting: 'Contacting',
     rescued: 'Rescued',
     failed: 'Failed / RTO',
+    closed_no_action: 'Closed, no action',
     opted_out: 'Opted out',
     escalated: 'Escalated',
     human_takeover: 'Human takeover',
@@ -731,7 +732,7 @@
           state.listData = data;
           state.page = data.pagination?.page || 1;
           renderList();
-          renderSummary(data.metrics || {});
+          renderSummary(data.metrics || {}, data.pollingEnabled !== false);
           renderBreakdowns(data.metrics || {});
           renderReasonOptions(data.metrics || {});
           $('last-refresh').textContent = 'Updated ' + formatClock(new Date().toISOString());
@@ -836,7 +837,7 @@
         state.listData = data;
         state.page = data.pagination?.page || 1;
         renderList();
-        renderSummary(data.metrics || {});
+        renderSummary(data.metrics || {}, data.pollingEnabled !== false);
         renderBreakdowns(data.metrics || {});
         renderReasonOptions(data.metrics || {});
         $('last-refresh').textContent = 'Updated ' + formatClock(new Date().toISOString());

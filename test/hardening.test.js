@@ -244,7 +244,7 @@ test('message after a closed chat gets a brief reply and writes nothing', async 
   const data = await res.json();
   assert.equal(data.status, 'closed');
   assert.equal(data.messages.length, 1);
-  assert.match(data.messages[0].text, /already saved/i);
+  assert.match(data.messages[0].text, /closed/i);
 
   const after = await (await fetch(`${base}/api/chat/conversations/${id}`)).json();
   assert.deepEqual(after.messages, before.messages, 'no message was saved');

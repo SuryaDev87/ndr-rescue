@@ -298,6 +298,7 @@ tbody tr:hover .awb-link { text-decoration-color: currentColor; }
 .chip.contacting { background: var(--info-soft); color: var(--info); border-color: #c7d7fe; }
 .chip.rescued { background: var(--ok-soft); color: var(--ok); border-color: #bfe6cb; }
 .chip.failed { background: var(--danger-soft); color: var(--danger); border-color: #f5c6c0; }
+.chip.closed_no_action { background: #eef2f7; color: #475569; border-color: #d7dee8; }
 .chip.opted_out { background: #eef2f7; color: #475569; border-color: #d7dee8; }
 .chip.escalated { background: var(--danger-soft); color: var(--danger); border-color: #f5c6c0; }
 .chip.human_takeover { background: var(--purple-soft); color: var(--purple); border-color: #dccdfb; }

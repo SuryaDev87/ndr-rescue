@@ -2,7 +2,7 @@
 import { mask, maskName } from './safety.js';
 
 export const RESCUED_OUTCOMES = new Set(['reattempt', 'address_update', 'prepaid']);
-export const RESCUE_STATUSES = ['pending', 'contacting', 'rescued', 'failed', 'opted_out', 'escalated', 'human_takeover'];
+export const RESCUE_STATUSES = ['pending', 'contacting', 'rescued', 'failed', 'closed_no_action', 'opted_out', 'escalated', 'human_takeover'];
 export const LANGUAGES = ['en', 'hi', 'hinglish', 'ta'];
 export const RTO_LOW_INR = 150;
 export const RTO_HIGH_INR = 200;
@@ -20,7 +20,8 @@ export function rescueStatus(c) {
   if (isRescued(c)) return 'rescued';
   if (c.outcome === 'rto') return 'failed';
   if (c.status === 'human') return c.takeoverActive ? 'human_takeover' : 'escalated';
-  if (c.status === 'closed') return 'failed';
+  // Closed without an RTO write (for example an abuse close) is not a failure.
+  if (c.status === 'closed') return 'closed_no_action';
   if (c.pending || c.draft || (Array.isArray(c.queue) && c.queue.length) || (c.failedTries || 0) > 0 || hasCustomerReply(c)) {
     return 'contacting';
   }
@@ -110,7 +111,7 @@ export function buildTimeline(events = [], conversations = []) {
 }
 
 function emptyBucket() {
-  return { total: 0, rescued: 0, rescueRatePct: 0, pending: 0, contacting: 0, escalated: 0, human_takeover: 0, opted_out: 0, failed: 0 };
+  return { total: 0, rescued: 0, rescueRatePct: 0, pending: 0, contacting: 0, escalated: 0, human_takeover: 0, opted_out: 0, failed: 0, closed_no_action: 0 };
 }
 
 function count(bucket, c, status) {
@@ -203,6 +204,7 @@ export function aggregate(all = []) {
     humanTakeover: totals.human_takeover,
     optedOut: totals.opted_out,
     failed: totals.failed,
+    closedNoAction: totals.closed_no_action,
     estimatedRtoSaved,
     byLanguage,
     byReason,

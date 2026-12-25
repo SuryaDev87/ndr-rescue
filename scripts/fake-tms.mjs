@@ -40,7 +40,8 @@ export async function startFakeTms({ pincodes = {}, port = 0 } = {}) {
       const p = decodeURIComponent(u.pathname.split('/').pop());
       if (p in pincodes) return send(res, 200, { pincode: p, ...pincodes[p] });
       const ok = /^[1-9]\d{5}$/.test(p);
-      return send(res, 200, { pincode: p, valid: ok, serviceable: ok });
+      // Unknown pincodes behave like the real endpoint: valid ones also return a city/state.
+      return send(res, 200, { pincode: p, valid: ok, serviceable: ok, ...(ok ? { city: 'Test City', state: 'Test State' } : {}) });
     }
     if (req.method === 'GET' && u.pathname.startsWith('/v1/shipments/')) {
       const awb = decodeURIComponent(u.pathname.split('/')[3]);

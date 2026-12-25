@@ -107,10 +107,31 @@ export function hasPromise(t) {
   ).test(s);
 }
 
-// Strict check for LLM drafts: any promise-related word means use the safe template.
+// Completion claims for a delivery, address, payment or return in all four languages.
+// These are only allowed right after the matching TMS write succeeded.
+const DONE_CLAIM_RES = [
+  /\bthank(?:s| you)?\s+for\s+confirm\w*/i,
+  /\b(?:i|we)\s+(?:have|'ve)?\s*(?:just\s+)?(?:confirmed|scheduled|arranged|booked|saved|updated|changed|set)\s+(?:the|your|a)\s+(?:delivery|order|parcel|address|payment|return)/i,
+  /\bwe\s+will\s+(?:arrange|schedule|set|update|save|confirm|return)\s+(?:the|your|a)?\s*(?:delivery|order|parcel|address|payment|return)/i,
+  /\b(?:your|the)\s+(?:delivery|order|parcel|address|payment|return)\s+(?:is|are|has been|was|will be)\s+(?:done|set|scheduled|arranged|saved|updated|changed|confirmed|booked|returned|prepaid|complete[d]?)\b/i,
+  /\b(?:delivery|address|payment|return)\s+(?:is\s+)?(?:done|set|scheduled|arranged|saved|confirmed)\b/i,
+  /\bdone\s*[.!]\s*(?:your|the)\b/i,
+  /\byour\s+(?:delivery|order|parcel|address|payment|return)\b[^.!?]{0,40}\b(?:scheduled|arranged|saved|updated|set|confirmed|returned|prepaid)\b/i,
+  /\b(?:ho gaya|ho gaya hai|update ho gaya|set hai|prepaid hai|wapas bheja jayega|confirm ho gaya)\b/i,
+  /(?:हो गया|तय है|अपडेट हो गया|प्रीपेड है|वापस भेजा जाएगा|सेव हो गया|पुष्टि हो गई)/u,
+  /(?:முடிந்தது|திட்டமிடப்பட்டுள்ளது|புதுப்பிக்கப்பட்டது|திருப்பி அனுப்பப்படும்|உறுதிப்படுத்தப்பட்டது)/u,
+];
+export const claimsActionDone = t => {
+  const s = String(t ?? '');
+  return DONE_CLAIM_RES.some(re => re.test(s));
+};
+
+// Strict check for LLM drafts: any promise-related word or completion claim means use the safe template.
 const PROMISE_WORDS_TEST_RE = new RegExp(PROMISE_WORDS_RE.source, 'i');
 export const isSafeLLMDraft = t => {
   const s = String(t ?? '').trim();
   if (!s) return false;
-  return !PROMISE_WORDS_TEST_RE.test(s);
+  if (PROMISE_WORDS_TEST_RE.test(s)) return false;
+  if (claimsActionDone(s)) return false;
+  return true;
 };

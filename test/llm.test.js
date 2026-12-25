@@ -178,6 +178,19 @@ test('Gemini 429: short Retry-After retries once; long Retry-After falls back sa
   assert.equal(fakeTms.writes.length, 0);
 });
 
+test('LLM draft with a false completion claim is replaced by a safe template', async t => {
+  const { fakeTms, llm } = await setup(t);
+  const awb = fakeTms.addNdr({ reason_code: 'FUTURE_DELIVERY_REQUESTED', preferred_language: 'en' });
+  const s = await start(awb, 'llm-k5b');
+  const c = await store.getConversation(s.conversation_id);
+  llm.setReply({ intent: 'redirect', reply: 'Thank you for confirming. We will arrange your delivery for the evening slot.' });
+  const msgs = await reply(c, 'kuch aur manage karo');
+  assert.ok(!/confirm|arrange your delivery/i.test(msgs[0].text), msgs[0].text);
+  assert.equal(fakeTms.writes.length, 0);
+  const cur = await store.getConversation(s.conversation_id);
+  assert.equal(cur.outcome, null);
+});
+
 test('unsafe LLM draft with a discount promise is replaced by a safe template', async t => {
   const { fakeTms, llm } = await setup(t);
   const awb = fakeTms.addNdr({ reason_code: 'CUSTOMER_NOT_REACHABLE', preferred_language: 'en' });

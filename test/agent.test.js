@@ -8,7 +8,7 @@ import {
   parseAddress, istDateString, addDays, looksLikeAddress,
 } from '../src/nlu.js';
 import {
-  mask, maskWith, isStop, isAbuse, asksForPromise, hasPromise, isSafeLLMDraft,
+  mask, maskWith, isStop, isAbuse, asksForPromise, hasPromise, isSafeLLMDraft, claimsActionDone,
 } from '../src/safety.js';
 import { tpl } from '../src/messages.js';
 
@@ -124,6 +124,22 @@ test('slot and date variants within today to +3, not Sunday', () => {
   assert.equal(parseDatePhrase('in 2 days', now).date, '2026-12-23');
   assert.equal(parseDatePhrase('निकल जाओ', now).found, false);
   assert.equal(parseDatePhrase('25 Dec', now).reason, 'range');
+  const fri = new Date('2026-12-25T06:00:00Z'); // Friday 25 Dec 2026 IST
+  assert.equal(parseSlot('26 evening'), 'evening');
+  assert.equal(parseDatePhrase('26 evening', fri).date, '2026-12-26');
+  assert.equal(parseDatePhrase('26th', fri).date, '2026-12-26');
+  assert.equal(parseDatePhrase('26 tarikh', fri).date, '2026-12-26');
+  assert.equal(parseDatePhrase('26 dec shaam', fri).date, '2026-12-26');
+  assert.equal(parseDatePhrase('26 ko', fri).date, '2026-12-26');
+  assert.equal(parseDatePhrase('26th', fri).date, '2026-12-26');
+  assert.equal(parseDatePhrase('the 26th', fri).date, '2026-12-26');
+  assert.equal(parseDatePhrase('second one', fri).date, '2026-12-26');
+  assert.equal(parseDatePhrase('parso subah', fri).date, '2026-12-27');
+  assert.equal(parseDatePhrase('Saturday', fri).date, '2026-12-26');
+  assert.equal(parseDatePhrase('सोमवार', fri).date, '2026-12-28');
+  assert.equal(parseDatePhrase('திங்கள்', fri).date, '2026-12-28');
+  assert.equal(parseDatePhrase('I have 2 questions', fri).found, false);
+  assert.equal(parseDatePhrase('Flat 4, 2nd Cross', fri).found, false);
   assert.equal(validateDate('2026-12-21', now).ok, true);
   assert.equal(validateDate('2026-12-24', now).ok, true);
   assert.equal(validateDate('2026-12-25', now).reason, 'range');
@@ -155,17 +171,126 @@ test('address parser handles all four languages and corrections', () => {
   assert.equal(looksLikeAddress('Main ghar pe nahi tha, parso subah theek hai'), false);
 });
 
+// ---------- false confirmation guard ----------
+
+test('every done/scheduled/saved claim needs a TMS write in all four languages', () => {
+  const vars = { date: '2026-12-26', slot: 'evening', link: 'https://pay.test/x' };
+  const successKeys = ['success_reattempt', 'success_address', 'success_prepaid', 'success_prepaid_nolink', 'success_rto'];
+  const otherKeys = [
+    'initial_reattempt', 'initial_address', 'initial_cod', 'initial_refused',
+    'confirm_reattempt', 'confirm_address', 'confirm_prepaid', 'confirm_rto',
+    'opt_out', 'abuse', 'no_promise', 'redirect', 'ask_again', 'ask_change', 'handover',
+    'invalid_date_sunday', 'invalid_date_range', 'ask_date', 'ask_slot', 'ask_address_full',
+    'ask_house', 'ask_landmark', 'ask_pincode', 'bad_pincode', 'unserviceable', 'reminder',
+    'error', 'closed_reply', 'not_allowed', 'initial_generic',
+  ];
+  for (const lang of ['en', 'hi', 'hinglish', 'ta']) {
+    for (const key of successKeys) {
+      const text = tpl(lang, key, vars);
+      assert.equal(claimsActionDone(text), true, `${lang} ${key} must need a write: ${text}`);
+    }
+    for (const key of otherKeys) {
+      if (key === 'success_prepaid' || key === 'success_prepaid_nolink' || key === 'success_rto' || key === 'success_address') continue;
+      const text = tpl(lang, key, vars);
+      assert.equal(claimsActionDone(text), false, `${lang} ${key} must stay allowed: ${text}`);
+    }
+  }
+  for (const draft of [
+    'Thank you for confirming. We will arrange your delivery for the evening slot.',
+    'Your delivery is scheduled for tomorrow morning.',
+    'Your address is updated.',
+    'Your order is now prepaid.',
+    'The order will be returned.',
+    'Ho gaya. Aapki delivery kal shaam set hai.',
+    'हो गया। आपकी डिलीवरी तय है।',
+    'முடிந்தது. உங்கள் டெலிவரி திட்டமிடப்பட்டுள்ளது.',
+  ]) {
+    assert.equal(isSafeLLMDraft(draft), false, draft);
+  }
+});
+
+test('lone yes at the start asks what the customer wants in all four languages', async t => {
+  const fake = await setup(t);
+  const yes = { en: 'yes', hinglish: 'haan', hi: 'हाँ', ta: 'ஆம்' };
+  for (const lang of ['en', 'hinglish', 'hi', 'ta']) {
+    const awb = fake.addNdr({ reason_code: 'FUTURE_DELIVERY_REQUESTED', preferred_language: lang === 'hinglish' ? 'hi' : lang });
+    const s = await start(awb, `lone-${lang}`);
+    const c = await get(s.conversation_id);
+    const msgs = await reply(c, yes[lang]);
+    const cur = await get(s.conversation_id);
+    assert.equal(fake.writes.length, 0, lang);
+    assert.equal(cur.pending, null, lang);
+    assert.equal(msgs.length, 1, lang);
+    assert.equal(claimsActionDone(msgs[0].text), false, `${lang}: ${msgs[0].text}`);
+    assert.ok(!/confirm|\bDone\./i.test(msgs[0].text), `${lang}: ${msgs[0].text}`);
+  }
+});
+
+test('future delivery sequence: Sunday rejected, partial day+slot understood, then write once', async t => {
+  const fake = await setup(t);
+  const todayStr = today();
+  let sunday = null;
+  for (let i = 0; i <= 3; i++) {
+    const d = addDays(todayStr, i);
+    if (new Date(d + 'T00:00:00Z').getUTCDay() === 0) sunday = d;
+  }
+  assert.ok(sunday, 'a Sunday exists in the 4-day window');
+  const target = allowedDates()[1] || allowedDates()[0];
+  const sunDay = Number(sunday.slice(8, 10));
+  const targetDay = Number(target.slice(8, 10));
+  const monthsEn = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const monthsHi = ['जनवरी', 'फरवरी', 'मार्च', 'अप्रैल', 'मई', 'जून', 'जुलाई', 'अगस्त', 'सितंबर', 'अक्टूबर', 'नवंबर', 'दिसंबर'];
+  const mi = Number(sunday.slice(5, 7)) - 1;
+  const cases = [
+    { lang: 'en', sundayMsg: `Please deliver on ${sunDay} ${monthsEn[mi]}`, slotMsg: `${targetDay} evening`, yes: 'yes' },
+    { lang: 'hinglish', sundayMsg: `${sunDay} ${monthsEn[mi]} ko bhej do`, slotMsg: `${targetDay} shaam`, yes: 'haan' },
+    { lang: 'hi', sundayMsg: `${sunDay} ${monthsHi[mi]} को भेज दो`, slotMsg: `${targetDay} शाम`, yes: 'हाँ' },
+    { lang: 'ta', sundayMsg: `${sunDay} தேதி டெலிவரி செய்யுங்கள்`, slotMsg: `${targetDay} மாலை`, yes: 'ஆம்' },
+  ];
+  for (const cs of cases) {
+    const awb = fake.addNdr({ reason_code: 'FUTURE_DELIVERY_REQUESTED', preferred_language: cs.lang === 'hinglish' ? 'hi' : cs.lang });
+    const s = await start(awb, `seq-${cs.lang}`);
+    let c = await get(s.conversation_id);
+    let msgs = await reply(c, cs.sundayMsg);
+    c = await get(s.conversation_id);
+    assert.equal(fake.writes.filter(w => w.awb === awb).length, 0, `${cs.lang} sunday no write`);
+    assert.equal(c.pending, null, `${cs.lang} sunday pending`);
+    assert.equal(c.outcome, null, `${cs.lang} sunday outcome`);
+    assert.ok(msgs[0].text.includes(target) || /Available dates/.test(msgs[0].text), `${cs.lang}: ${msgs[0].text}`);
+
+    msgs = await reply(c, cs.slotMsg);
+    c = await get(s.conversation_id);
+    assert.equal(fake.writes.filter(w => w.awb === awb).length, 0, `${cs.lang} partial no write`);
+    assert.equal(c.pending?.kind, 'reattempt', `${cs.lang} partial pending: ${JSON.stringify(msgs)}`);
+    assert.equal(c.pending.body.date, target, `${cs.lang} date`);
+    assert.equal(c.pending.body.slot, 'evening', `${cs.lang} slot`);
+    assert.equal(claimsActionDone(msgs[0].text), false, `${cs.lang}: ${msgs[0].text}`);
+
+    msgs = await reply(c, cs.yes);
+    c = await get(s.conversation_id);
+    const writes = fake.writes.filter(w => w.awb === awb);
+    assert.equal(writes.length, 1, `${cs.lang} one write`);
+    assert.equal(writes[0].action, 'reattempt', cs.lang);
+    assert.equal(writes[0].body.date, target, `${cs.lang} written date`);
+    assert.equal(writes[0].body.slot, 'evening', `${cs.lang} written slot`);
+    assert.equal(c.outcome, 'reattempt', `${cs.lang} outcome`);
+    assert.equal(c.status, 'closed', `${cs.lang} status`);
+  }
+});
+
 // ---------- flows ----------
 test('reattempt flow in Hinglish: confirm then write once', async t => {
   const fake = await setup(t);
   const awb = fake.addNdr({ reason_code: 'CUSTOMER_NOT_REACHABLE', preferred_language: 'hi' });
   const s = await start(awb, 'key1');
+  const off1 = [2, 1, 3].find(n => new Date(addDays(today(), n) + 'T00:00:00Z').getUTCDay() !== 0);
+  const phrase1 = off1 === 1 ? 'kal subah' : off1 === 2 ? 'parso subah' : '3 din baad subah';
   let c = await get(s.conversation_id);
-  let msgs = await reply(c, 'Main ghar pe nahi tha, parso subah theek hai');
+  let msgs = await reply(c, `Main ghar pe nahi tha, ${phrase1} theek hai`);
   c = await get(s.conversation_id);
   assert.equal(fake.writes.length, 0);
   assert.equal(c.pending.kind, 'reattempt');
-  assert.equal(c.pending.body.date, addDays(today(), 2));
+  assert.equal(c.pending.body.date, addDays(today(), off1));
   assert.equal(c.pending.body.slot, 'morning');
   assert.match(msgs[0].text, /confirm/i);
   assert.equal(c.lang, 'hinglish');
@@ -174,7 +299,7 @@ test('reattempt flow in Hinglish: confirm then write once', async t => {
   c = await get(s.conversation_id);
   assert.equal(fake.writes.length, 1);
   assert.deepEqual(fake.writes[0].action, 'reattempt');
-  assert.equal(fake.writes[0].body.date, addDays(today(), 2));
+  assert.equal(fake.writes[0].body.date, addDays(today(), off1));
   assert.equal(fake.writes[0].body.slot, 'morning');
   assert.equal(c.status, 'closed');
   assert.equal(c.outcome, 'reattempt');
@@ -186,7 +311,8 @@ test('explicit date, slot change before confirm, no double write', async t => {
   const awb = fake.addNdr({ reason_code: 'FUTURE_DELIVERY_REQUESTED', preferred_language: 'en' });
   const s = await start(awb, 'key2');
   const c = await get(s.conversation_id);
-  const d = addDays(today(), 2);
+  const off2 = [2, 1, 3].find(n => new Date(addDays(today(), n) + 'T00:00:00Z').getUTCDay() !== 0);
+  const d = addDays(today(), off2);
 
   let msgs = await reply(c, `Please deliver on ${d} morning`);
   assert.equal(fake.writes.length, 0);
@@ -220,7 +346,7 @@ test('explicit date, slot change before confirm, no double write', async t => {
   const timelineBefore = JSON.stringify(cur.timeline);
   const m3 = await reply(cur, 'Yes, correct');
   assert.equal(m3.length, 1);
-  assert.match(m3[0].text, /already saved/i);
+  assert.match(m3[0].text, /closed/i);
   assert.equal(JSON.stringify(cur.timeline), timelineBefore);
   assert.equal(fake.writes.length, 1);
 });
@@ -305,6 +431,62 @@ test('unserviceable pincode from TMS is rejected', async t => {
   assert.equal(cur.pending, null);
   assert.equal(cur.draft.body.pincode, '');
   assert.match(msgs[0].text, /do not deliver to pincode 560001/i);
+});
+
+test('address city comes from the pincode endpoint and replaces the old city', async t => {
+  const fake = await setup(t, { pincodes: { 411021: { valid: true, serviceable: true, city: 'Pune', state: 'Maharashtra' } } });
+  const awb = fake.addNdr({ reason_code: 'ADDRESS_ISSUE', preferred_language: 'en', city: 'Hyderabad' });
+  const s = await start(awb, 'key-city-1');
+  let c = await get(s.conversation_id);
+  await reply(c, 'The address is wrong. It is Flat 302, Shanti Apartments, Sector 21, near SBI ATM, pincode 411021');
+  c = await get(s.conversation_id);
+  assert.equal(fake.writes.length, 0);
+  assert.equal(c.pending.kind, 'address');
+  assert.equal(c.pending.body.city, 'Pune');
+  await reply(c, 'yes');
+  c = await get(s.conversation_id);
+  assert.equal(fake.writes.length, 1);
+  assert.equal(fake.writes[0].action, 'address');
+  assert.equal(fake.writes[0].body.city, 'Pune');
+  assert.equal(c.outcome, 'address_update');
+});
+
+test('address flow asks for city when the pincode endpoint has no city', async t => {
+  const fake = await setup(t, { pincodes: { 411021: { valid: true, serviceable: true } } });
+  const awb = fake.addNdr({ reason_code: 'ADDRESS_ISSUE', preferred_language: 'en', city: 'Hyderabad' });
+  const s = await start(awb, 'key-city-2');
+  let c = await get(s.conversation_id);
+  let msgs = await reply(c, 'The address is wrong. It is Flat 302, Shanti Apartments, Sector 21, near SBI ATM, pincode 411021');
+  c = await get(s.conversation_id);
+  assert.equal(fake.writes.length, 0);
+  assert.equal(c.pending, null);
+  assert.equal(c.draft.kind, 'address');
+  assert.equal(c.draft.awaiting, 'city');
+  assert.match(msgs[0].text, /city/i);
+
+  msgs = await reply(c, 'Pune');
+  c = await get(s.conversation_id);
+  assert.equal(fake.writes.length, 0);
+  assert.equal(c.pending.kind, 'address');
+  assert.equal(c.pending.body.city, 'Pune');
+  assert.equal(claimsActionDone(msgs[0].text), false);
+
+  await reply(c, 'yes');
+  c = await get(s.conversation_id);
+  assert.equal(fake.writes.length, 1);
+  assert.equal(fake.writes[0].body.city, 'Pune');
+  assert.equal(c.outcome, 'address_update');
+});
+
+test('address pincode state is used when the endpoint returns no city', async t => {
+  const fake = await setup(t, { pincodes: { 411021: { valid: true, serviceable: true, state: 'Maharashtra' } } });
+  const awb = fake.addNdr({ reason_code: 'ADDRESS_ISSUE', preferred_language: 'en', city: 'Hyderabad' });
+  const s = await start(awb, 'key-city-3');
+  const c = await get(s.conversation_id);
+  await reply(c, 'The address is wrong. It is Flat 302, Shanti Apartments, Sector 21, near SBI ATM, pincode 411021');
+  const cur = await get(s.conversation_id);
+  assert.equal(cur.pending.kind, 'address');
+  assert.equal(cur.pending.body.city, 'Maharashtra');
 });
 
 test('mixed languages switch reply language and still confirm', async t => {

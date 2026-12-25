@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { tms, idemKey } from './tms.js';
 import { store, phoneKey } from './store.js';
-import { maskWith, maskPhone, isStop, isAbuse, asksForPromise, isSafeLLMDraft } from './safety.js';
+import { maskWith, maskPhone, isStop, isAbuse, asksForPromise, isSafeLLMDraft, claimsActionDone } from './safety.js';
 import {
   detectLanguage, isConfirm, isPureNo, parseSlot, parseDatePhrase, validateDate,
-  istDateString, addDays, allowedDates, parseAddress, looksLikeAddress,
+  istDateString, addDays, allowedDates, parseAddress, looksLikeAddress, parseCityReply,
   hasRefusal, hasPrepaid, isOffTopic, hasChangePhrase,
 } from './nlu.js';
 import { tpl, slotLabel } from './messages.js';
@@ -46,8 +46,10 @@ const cfgFor = c => brandConfig(c?.brand);
 const canDo = (c, action) => actionAllowed(cfgFor(c), action);
 const langFor = (c, lang) => normalizeLanguage(cfgFor(c), lang);
 
-const say = (c, text) => {
-  const out = applyTone(text, cfgFor(c).tone);
+// No "done/scheduled/saved" claim leaves the agent unless a TMS write just succeeded.
+const say = (c, text, { afterWrite = false } = {}) => {
+  const safe = !afterWrite && claimsActionDone(text) ? tpl(c.lang, 'ask_again') : text;
+  const out = applyTone(safe, cfgFor(c).tone);
   log(c, 'agent', out);
   return [{ text: out }];
 };
@@ -349,7 +351,23 @@ async function processMessage(cur, raw) {
     }
   }
 
-  // 2. Address replies are parsed in code only and never sent to the LLM.
+  // A lone yes with nothing pending is not a confirmation. Ask what the customer wants.
+  if (!cur.pending && isConfirm(raw)) {
+    return await askAgain(cur, tpl(cur.lang, 'ask_again'));
+  }
+
+  // 2. While the address flow waits for a city, accept a short city name reply.
+  const awaitingCity = cur.draft?.kind === 'address' && cur.draft.awaiting === 'city';
+  if (awaitingCity && !looksLikeAddress(raw) && !/\d{4,7}/.test(raw)) {
+    if (!isConfirm(raw) && !isPureNo(raw) && !isStop(raw) && !isAbuse(raw) &&
+      !hasRefusal(raw) && !hasPrepaid(raw) && !asksForPromise(raw) && !isOffTopic(raw) &&
+      !parseSlot(raw) && !parseDatePhrase(raw).found) {
+      const city = parseCityReply(raw);
+      if (city) return await handleCityReply(cur, city);
+    }
+  }
+
+  // 3. Address replies are parsed in code only and never sent to the LLM.
   const inAddressFlow = cur.pending?.kind === 'address' || cur.draft?.kind === 'address';
   if (looksLikeAddress(raw) || (inAddressFlow && /\d{4,7}/.test(raw))) {
     let addrText = raw;
@@ -541,7 +559,7 @@ async function confirmPending(cur) {
     await writeTms(cur, 'reattempt', p.body);
     const msgs = say(cur, tpl(cur.lang, 'success_reattempt', {
       date: p.body.date, slot: slotLabel(cur.lang, p.body.slot),
-    }));
+    }), { afterWrite: true });
     return await finishAction(cur, msgs, 'reattempt', 'reattempt');
   }
   if (p.kind === 'address') {
@@ -550,7 +568,8 @@ async function confirmPending(cur) {
       city: p.body.city || cur.city || '', pincode: p.body.pincode,
     };
     await writeTms(cur, 'address', body);
-    const msgs = say(cur, tpl(cur.lang, 'success_address'));
+    cur.city = body.city;
+    const msgs = say(cur, tpl(cur.lang, 'success_address'), { afterWrite: true });
     return await finishAction(cur, msgs, 'address_update', 'address_update');
   }
   if (p.kind === 'prepaid') {
@@ -558,12 +577,12 @@ async function confirmPending(cur) {
     const link = r?.payment_link || null;
     const msgs = say(cur, link
       ? tpl(cur.lang, 'success_prepaid', { link })
-      : tpl(cur.lang, 'success_prepaid_nolink'));
+      : tpl(cur.lang, 'success_prepaid_nolink'), { afterWrite: true });
     return await finishAction(cur, msgs, 'prepaid', 'prepaid');
   }
   if (p.kind === 'rto') {
     await writeTms(cur, 'rto', { reason: p.body?.reason || 'customer refused' });
-    const msgs = say(cur, tpl(cur.lang, 'success_rto'));
+    const msgs = say(cur, tpl(cur.lang, 'success_rto'), { afterWrite: true });
     delete cur.queue;
     return await finishAction(cur, msgs, 'rto', 'rto');
   }
@@ -615,6 +634,58 @@ async function handleReattempt(cur, { slot, dateInfo }) {
   }));
 }
 
+function pincodeCity(check) {
+  if (!check || typeof check !== 'object') return '';
+  const src = check.data && typeof check.data === 'object' ? check.data : check;
+  const pick = v => (typeof v === 'string' ? v.trim() : '');
+  return pick(src.city) || pick(src.district) || pick(src.state) || '';
+}
+
+// Ask only for the missing address part, then ask for confirmation.
+async function continueAddress(cur, working) {
+  const missing = async key => {
+    cur.pending = null;
+    cur.draft = { kind: 'address', body: working };
+    await store.saveConversation(cur);
+    return say(cur, tpl(cur.lang, key));
+  };
+  if (!working.line1) return await missing('ask_address_full');
+  if (!/\d/.test(working.line1)) return await missing('ask_house');
+  if (!working.landmark) return await missing('ask_landmark');
+  if (!working.pincode) return await missing('ask_pincode');
+  if (!working.city) {
+    cur.pending = null;
+    cur.draft = { kind: 'address', body: working, awaiting: 'city' };
+    await store.saveConversation(cur);
+    return say(cur, tpl(cur.lang, 'ask_city'));
+  }
+  cur.draft = null;
+  cur.pending = {
+    kind: 'address',
+    body: {
+      line1: working.line1, landmark: working.landmark, pincode: working.pincode,
+      city: working.city,
+    },
+  };
+  await store.saveConversation(cur);
+  return say(cur, tpl(cur.lang, 'confirm_address', {
+    line1: working.line1, landmark: working.landmark, pincode: working.pincode,
+  }));
+}
+
+async function handleCityReply(cur, city) {
+  if (!canDo(cur, 'address')) {
+    cur.pending = null; cur.draft = null; cur.failedTries = 0;
+    return say(cur, tpl(cur.lang, 'not_allowed'));
+  }
+  const prev = cur.draft?.kind === 'address' ? { ...cur.draft.body } : {};
+  const working = { ...prev, city };
+  cur.draft = null;
+  cur.pending = null;
+  cur.failedTries = 0;
+  return await continueAddress(cur, working);
+}
+
 async function handleAddress(cur, text) {
   if (!canDo(cur, 'address')) {
     cur.pending = null; cur.draft = null; cur.failedTries = 0;
@@ -638,10 +709,15 @@ async function handleAddress(cur, text) {
   if (parsed.line1) working.line1 = parsed.line1;
   if (parsed.landmark) working.landmark = parsed.landmark;
   if (parsed.pincode) {
+    if (working.pincode !== parsed.pincode) {
+      // A new pincode invalidates any earlier city; the endpoint or the customer supplies it again.
+      working.city = '';
+    }
     working.pincode = parsed.pincode;
     working.validPincode = null;
   } else if (parsed.line1) {
     working.pincode = '';
+    working.city = '';
     working.validPincode = null;
   }
   cur.pending = null;
@@ -651,6 +727,7 @@ async function handleAddress(cur, text) {
     const pin = working.pincode;
     if (!/^[1-9]\d{5}$/.test(pin)) {
       working.pincode = '';
+      working.city = '';
       working.validPincode = null;
       cur.draft = { kind: 'address', body: working };
       await store.saveConversation(cur);
@@ -660,6 +737,7 @@ async function handleAddress(cur, text) {
       const check = await tms(cur.key, `/v1/pincodes/${pin}`);
       if (check.valid === false) {
         working.pincode = '';
+        working.city = '';
         working.validPincode = null;
         cur.draft = { kind: 'address', body: working };
         await store.saveConversation(cur);
@@ -667,37 +745,20 @@ async function handleAddress(cur, text) {
       }
       if (check.serviceable === false) {
         working.pincode = '';
+        working.city = '';
         working.validPincode = null;
         cur.draft = { kind: 'address', body: working };
         await store.saveConversation(cur);
         return say(cur, tpl(cur.lang, 'unserviceable', { pincode: pin }));
       }
+      // Endpoint city/state is authoritative for this pincode, so an old city cannot conflict.
+      const locCity = pincodeCity(check);
+      if (locCity) working.city = locCity;
       working.validPincode = pin;
     }
   }
 
-  const missing = async key => {
-    cur.draft = { kind: 'address', body: working };
-    await store.saveConversation(cur);
-    return say(cur, tpl(cur.lang, key));
-  };
-  if (!working.line1) return await missing('ask_address_full');
-  if (!/\d/.test(working.line1)) return await missing('ask_house');
-  if (!working.landmark) return await missing('ask_landmark');
-  if (!working.pincode) return await missing('ask_pincode');
-
-  cur.draft = null;
-  cur.pending = {
-    kind: 'address',
-    body: {
-      line1: working.line1, landmark: working.landmark, pincode: working.pincode,
-      city: cur.city || working.city || '',
-    },
-  };
-  await store.saveConversation(cur);
-  return say(cur, tpl(cur.lang, 'confirm_address', {
-    line1: working.line1, landmark: working.landmark, pincode: working.pincode,
-  }));
+  return await continueAddress(cur, working);
 }
 
 async function callLLM(cur, raw) {
@@ -747,7 +808,7 @@ async function applyLLM(cur, res, raw) {
   }
   if (res.intent === 'confirm') {
     if (cur.pending) return await confirmPending(cur);
-    return await askAgain(cur, safeDraft || tpl(cur.lang, 'ask_again'));
+    return await askAgain(cur, tpl(cur.lang, 'ask_again'));
   }
   if (res.intent === 'change_request') {
     if (cur.pending) {
